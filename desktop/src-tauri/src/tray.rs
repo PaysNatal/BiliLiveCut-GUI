@@ -50,6 +50,12 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+pub fn update_tooltip(app: &AppHandle, text: &str) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(text));
+    }
+}
+
 pub fn focus_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();

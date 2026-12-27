@@ -1,4 +1,4 @@
-//! 零依赖的小工具：本地 HTTP 就绪探测、隐藏窗口的子进程、路径查找。
+//! 零依赖的小工具：本地 HTTP 就绪探测、隐藏窗口的子进程、.env 读取与路径查找。
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -35,6 +35,40 @@ pub fn http_ok(url: &str, path: &str) -> bool {
     };
     let head = String::from_utf8_lossy(&buffer[..n]);
     head.starts_with("HTTP/1.") && head.contains(" 200")
+}
+
+/// 从 ``<app_root>/.env`` 读取单个配置项（兼容 UTF-8 BOM、注释与成对引号）。
+pub fn read_dotenv_value(app_root: &Path, key: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(app_root.join(".env")).ok()?;
+    parse_dotenv_value(&raw, key)
+}
+
+pub(crate) fn parse_dotenv_value(raw: &str, key: &str) -> Option<String> {
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut found = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = trimmed.strip_prefix("export ").map(str::trim_start).unwrap_or(trimmed);
+        let Some((k, v)) = body.split_once('=') else {
+            continue;
+        };
+        if !k.trim().eq_ignore_ascii_case(key) {
+            continue;
+        }
+        let val = v.trim();
+        let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            &val[1..val.len() - 1]
+        } else {
+            val.split(" #").next().unwrap_or(val).trim()
+        };
+        found = Some(unquoted.to_string());
+    }
+    found.filter(|s| !s.is_empty())
 }
 
 /// 启动一个不弹控制台窗口的子进程（父进程本身没有控制台时，子孙进程也会继承这个不可见控制台）。
@@ -125,4 +159,17 @@ pub fn disk_free_bytes(dir: &Path) -> Option<u64> {
 #[cfg(not(windows))]
 pub fn disk_free_bytes(_dir: &Path) -> Option<u64> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_dotenv_handles_bom_quotes_and_comments() {
+        let raw = "\u{feff}# comment\nFFMPEG_PATH=\"C:\\Tools\\ffmpeg.exe\"\nWORKER_SHUTDOWN_TIMEOUT_SECONDS=90 # sec\nEMPTY=\n";
+        assert_eq!(parse_dotenv_value(raw, "FFMPEG_PATH").as_deref(), Some("C:\\Tools\\ffmpeg.exe"));
+        assert_eq!(parse_dotenv_value(raw, "worker_shutdown_timeout_seconds").as_deref(), Some("90"));
+        assert_eq!(parse_dotenv_value(raw, "EMPTY"), None);
+    }
 }

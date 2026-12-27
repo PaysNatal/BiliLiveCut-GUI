@@ -1,28 +1,92 @@
-// 外壳主页面：状态主视觉 + 部署时间线 + 环境检查 + 日志。
+// 外壳主页面：状态主视觉 + 部署时间线 + 真下载进度 + 环境检查 + 日志。
 
 import { useEffect, useState } from "react";
 import { CircleAlert, ExternalLink, FolderOpen, Play, RefreshCw, RotateCw, ScrollText, TriangleAlert } from "lucide-react";
 
 import { api } from "../lib/ipc";
 import { phaseMeta, useStore } from "../lib/store";
-import type { Snapshot } from "../types";
+import type { ProgressInfo, Snapshot } from "../types";
 import { LogConsole } from "./LogConsole";
 import { PreflightPanel } from "./PreflightPanel";
 import { StepTimeline } from "./StepTimeline";
 import { Button, cn } from "./ui";
 
-function useElapsed(startedAt: number | null) {
-  const [now, setNow] = useState(Date.now());
+function formatDuration(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m ? `${m} 分 ${r} 秒` : `${r} 秒`;
+}
+
+function Elapsed({ startedAt }: { startedAt: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!startedAt) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
   }, [startedAt]);
-  if (!startedAt) return "";
-  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return m ? `${m} 分 ${s} 秒` : `${s} 秒`;
+  if (!startedAt) return null;
+  return <span className="font-mono text-xs text-dim">已用 {formatDuration((now - startedAt) / 1000)}</span>;
+}
+
+const PROGRESS_PHASE_NAMES: Record<string, string> = {
+  prepare: "准备",
+  download: "下载",
+  verify: "校验",
+  install: "安装",
+  complete: "完成",
+};
+
+function DownloadProgress({ progress, startedAt }: { progress: ProgressInfo | null; startedAt: number | null }) {
+  if (!progress) {
+    return (
+      <div className="mt-5 flex items-center gap-3">
+        <div className="progress-indeterminate h-1.5 w-72 rounded-full bg-surface-3" />
+        <Elapsed startedAt={startedAt} />
+      </div>
+    );
+  }
+
+  const phaseText = PROGRESS_PHASE_NAMES[progress.phase] ?? progress.phase;
+  const pct = progress.percent !== null ? Math.min(100, Math.max(0, progress.percent)) : null;
+  const amount =
+    progress.completed !== null && progress.unit === "B"
+      ? progress.total !== null && progress.total > 0
+        ? `${(progress.completed / 1024 / 1024).toFixed(1)} / ${(progress.total / 1024 / 1024).toFixed(1)} MiB`
+        : `${(progress.completed / 1024 / 1024).toFixed(1)} MiB`
+      : progress.completed !== null
+        ? progress.total !== null
+          ? `${progress.completed}/${progress.total} ${progress.unit}`
+          : `${progress.completed} ${progress.unit}`
+        : null;
+  const speed = progress.rate_bps && progress.rate_bps > 0 ? `${(progress.rate_bps / 1024 / 1024).toFixed(2)} MiB/s` : null;
+  const eta = progress.eta_s !== null && progress.eta_s > 0 ? `剩余约 ${formatDuration(progress.eta_s)}` : null;
+
+  return (
+    <div className="mt-5 max-w-xl rounded-xl border border-line bg-surface-2/70 p-3.5">
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <span className="min-w-0 truncate text-fg">
+          <span className="mr-1.5 rounded bg-accent/15 px-1.5 py-0.5 font-medium text-accent">{phaseText}</span>
+          {progress.label}
+        </span>
+        <span className="shrink-0 font-mono text-dim">{pct !== null ? `${pct.toFixed(1)}%` : "进度统计中"}</span>
+      </div>
+      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-3">
+        {pct !== null ? (
+          <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${pct}%` }} />
+        ) : (
+          <div className="progress-indeterminate h-full w-full" />
+        )}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-dim">
+        {amount && <span>{amount}</span>}
+        {speed && <span>{speed}</span>}
+        {eta && <span>{eta}</span>}
+        <Elapsed startedAt={startedAt} />
+      </div>
+    </div>
+  );
 }
 
 /** 把启动器的技术性报错翻译成新手能照做的提示。 */
@@ -46,6 +110,15 @@ function hintsFor(message: string): { title: string; advice: string[] } {
   if (/端口|port/.test(m)) {
     return { title: "端口被占用", advice: ["在“设置”里换一个 Web 端口后重试，或关掉占用该端口的程序。"] };
   }
+  if (/huggingface|hf_endpoint|modelscope|timeout|connection|ssl|proxy|network/.test(m)) {
+    return {
+      title: "模型或依赖下载网络异常",
+      advice: [
+        "大陆网络建议在“设置 → 语音模型与网络”中开启 HF-Mirror 国内镜像，或在“启动”里确认 pip 镜像为阿里云。",
+        "也可以先准备好本地 Engine Pack 模型包，开启离线模式免联网部署。",
+      ],
+    };
+  }
   if (/hash|sha|wheelhouse|lock|bootstrap/.test(m)) {
     return { title: "依赖文件校验失败", advice: ["通常是下载不完整或文件被改动。重新解压发行包，或检查网络后重试。"] };
   }
@@ -62,7 +135,7 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
   const busyAction = useStore((s) => s.busyAction);
   const preflight = useStore((s) => s.preflight);
   const refreshPreflight = useStore((s) => s.refreshPreflight);
-  const elapsed = useElapsed(snapshot.phase === "installing" ? snapshot.started_at : null);
+  const pickLauncher = useStore((s) => s.pickLauncher);
 
   if (snapshot.phase === "failed") {
     const message = snapshot.error?.message ?? "未知错误";
@@ -127,10 +200,13 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
               ? "首次部署需要下载约 500 MB 依赖和语音模型，通常 10–30 分钟，取决于网速。放着不管就好，完成后会自动打开控制台。"
               : "正在核对已安装的组件，通常不到一分钟。")}
         </p>
-        <div className="mt-5 flex items-center gap-3">
-          <div className="progress-indeterminate h-1.5 w-64 rounded-full bg-surface-3" />
-          <span className="font-mono text-xs text-dim">{elapsed}</span>
-        </div>
+        {stopping ? (
+          <div className="mt-5 flex items-center gap-3">
+            <div className="progress-indeterminate h-1.5 w-64 rounded-full bg-surface-3" />
+          </div>
+        ) : (
+          <DownloadProgress progress={snapshot.progress} startedAt={snapshot.started_at} />
+        )}
         <div className="mt-6">
           <Button variant="danger" size="lg" onClick={onStop} loading={stopping || busyAction}>
             {stopping ? "等待退出…" : "取消"}
@@ -140,22 +216,35 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
     );
   }
 
-  // idle 或 running（running 时此区域已被内嵌控制台覆盖）
+  // idle 或 running（running 且未开抽屉时此区域被内嵌控制台覆盖）
   const meta = phaseMeta(snapshot);
   const stoppedBefore = snapshot.last_exit !== null;
+  const missingLauncher = !snapshot.launcher;
   const liteBlocked = preflight && !preflight.ready;
   return (
     <div className="animate-rise">
       <p className="text-xs font-medium tracking-[0.18em] text-accent">BILILIVECUT · 桌面版</p>
       <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-        {snapshot.phase === "running" ? "服务运行中" : stoppedBefore ? "服务已停止" : "准备好了"}
+        {snapshot.phase === "running"
+          ? "服务运行中"
+          : missingLauncher
+            ? "未找到启动器"
+            : stoppedBefore
+              ? "服务已停止"
+              : snapshot.fresh_install
+                ? "准备首次部署"
+                : "准备好了"}
       </h1>
       <p className="mt-1 text-sm text-dim">
         {snapshot.phase === "running"
-          ? "控制台已经在下方打开。关闭窗口会同时停止录制；需要后台运行时请在“设置”里改为最小化到托盘。"
-          : snapshot.layout === "full"
-            ? "完整包环境已就绪。点击启动，控制台会直接在这个窗口里打开。"
-            : "点击启动即可。首次运行需要联网下载依赖与语音模型，之后会直接秒开。"}
+          ? "控制台正在运行。关闭窗口会同时停止录制；需要后台运行时请在“设置”里改为最小化到托盘。"
+          : missingLauncher
+            ? "请把 BiliLiveCut-Portable-Lite-*.exe 放在本程序同一文件夹内，或直接手动指认启动器位置。"
+            : snapshot.layout === "full"
+              ? "完整包环境已就绪。点击启动，控制台会直接在这个窗口里打开。"
+              : snapshot.fresh_install
+                ? "首次运行需要联网下载依赖与语音模型（约 500 MB）。如需配置下载镜像、离线模型包或端口，可先点右上角“设置”。"
+                : "点击启动即可，控制台会直接在这个窗口里打开。"}
       </p>
       <div className="mt-6 flex flex-wrap items-center gap-2.5">
         {snapshot.phase === "running" ? (
@@ -168,11 +257,16 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
               停止服务
             </Button>
           </>
+        ) : missingLauncher ? (
+          <Button variant="primary" size="lg" onClick={() => void pickLauncher()}>
+            <FolderOpen className="size-4" />
+            选择启动器位置
+          </Button>
         ) : (
           <>
             <Button variant="primary" size="lg" onClick={onStart} loading={busyAction}>
               <Play className="size-4" />
-              启动
+              {snapshot.fresh_install ? "开始部署并启动" : "启动"}
             </Button>
             <Button size="lg" onClick={onRepair} disabled={busyAction} title="重新释放运行时并校验模型后启动">
               <RotateCw className="size-4" />
@@ -181,13 +275,13 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
           </>
         )}
       </div>
-      {liteBlocked && snapshot.phase === "idle" && (
+      {liteBlocked && !missingLauncher && snapshot.phase === "idle" && (
         <p className="mt-4 inline-flex items-center gap-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">
           <TriangleAlert className="size-3.5" />
           环境检查有未通过项（见下方）。仍然可以尝试启动，启动器会给出更具体的诊断。
         </p>
       )}
-      <span className={cn("mt-2 block text-xs", meta.tone === "ok" ? "text-ok" : "text-faint")}>{snapshot.note ?? ""}</span>
+      {snapshot.note && <span className={cn("mt-2 block text-xs", meta.tone === "ok" ? "text-ok" : "text-faint")}>{snapshot.note}</span>}
     </div>
   );
 }
@@ -197,18 +291,14 @@ export function Home() {
   const preflight = useStore((s) => s.preflight);
   const start = useStore((s) => s.start);
   const stop = useStore((s) => s.stop);
+  const repairAndStart = useStore((s) => s.repairAndStart);
   const refreshPreflight = useStore((s) => s.refreshPreflight);
   const logOpen = useStore((s) => s.logOpen);
-
-  const onRepair = async () => {
-    if (snapshot.phase !== "idle") await stop();
-    await start(true);
-  };
 
   return (
     <div className="flex h-full flex-col gap-4 overflow-y-auto p-7">
       <div className="mx-auto flex w-full max-w-[980px] flex-1 flex-col gap-6">
-        <Hero snapshot={snapshot} onStart={() => void start()} onStop={() => void stop()} onRepair={() => void onRepair()} />
+        <Hero snapshot={snapshot} onStart={() => void start()} onStop={() => void stop()} onRepair={() => void repairAndStart()} />
         <div className="rounded-[var(--radius-card)] border border-line bg-surface px-6 py-5">
           <StepTimeline snapshot={snapshot} />
         </div>

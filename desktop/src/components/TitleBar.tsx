@@ -1,9 +1,10 @@
 // 自定义标题栏：拖拽区、状态徽标、控制台地址快捷操作与窗口控制按钮。
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Check, Copy, ExternalLink, Minus, Power, RefreshCw, Settings, Square, Wrench, X } from "lucide-react";
 
+import { copyText } from "../lib/clipboard";
 import { api } from "../lib/ipc";
 import { phaseMeta, useStore } from "../lib/store";
 import { Badge, Button, Dot, cn } from "./ui";
@@ -14,6 +15,7 @@ function IconBtn({ onClick, danger, children, title }: { onClick: () => void; da
     <button
       type="button"
       title={title}
+      aria-label={title}
       onClick={onClick}
       className={cn(
         "flex size-9 cursor-pointer items-center justify-center rounded-lg text-dim transition-colors hover:bg-surface-3 hover:text-fg",
@@ -25,17 +27,13 @@ function IconBtn({ onClick, danger, children, title }: { onClick: () => void; da
   );
 }
 
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    document.execCommand("copy");
-    area.remove();
-  }
+function RestoreIcon() {
+  return (
+    <span className="relative flex size-3.5 items-center justify-center" aria-hidden>
+      <span className="absolute top-0 right-0 size-2.5 rounded-[2px] border border-current opacity-70" />
+      <span className="absolute bottom-0 left-0 size-2.5 rounded-[2px] border border-current bg-surface" />
+    </span>
+  );
 }
 
 export function TitleBar() {
@@ -47,13 +45,17 @@ export function TitleBar() {
   const busyAction = useStore((s) => s.busyAction);
   const [maximized, setMaximized] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
 
   useEffect(() => {
     const win = getCurrentWindow();
     const update = () => void win.isMaximized().then(setMaximized);
     update();
     const pending = win.onResized(update);
-    return () => void pending.then((unlisten) => unlisten());
+    return () => {
+      void pending.then((unlisten) => unlisten());
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
   }, []);
 
   const meta = phaseMeta(snapshot);
@@ -62,9 +64,11 @@ export function TitleBar() {
   const url = snapshot.console_url ?? `http://127.0.0.1:${webPort}`;
 
   const onCopy = async () => {
-    await copyText(url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1200);
+    if (await copyText(url)) {
+      setCopied(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1200);
+    }
   };
 
   return (
@@ -97,7 +101,7 @@ export function TitleBar() {
             <ExternalLink className="size-4" />
             浏览器打开
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => void api.reloadConsole()} title="重新加载内嵌控制台">
+          <Button size="sm" variant="ghost" onClick={() => void api.reloadConsole()} title="重新加载内嵌控制台" aria-label="重新加载内嵌控制台">
             <RefreshCw className="size-4" />
           </Button>
         </>
@@ -112,6 +116,7 @@ export function TitleBar() {
       <Button
         size="sm"
         variant="ghost"
+        aria-expanded={panel === "settings"}
         className={cn(panel === "settings" && "bg-surface-3 text-fg")}
         onClick={() => void setPanel("settings")}
       >
@@ -121,6 +126,7 @@ export function TitleBar() {
       <Button
         size="sm"
         variant="ghost"
+        aria-expanded={panel === "toolbox"}
         className={cn(panel === "toolbox" && "bg-surface-3 text-fg")}
         onClick={() => void setPanel("toolbox")}
       >
@@ -133,13 +139,7 @@ export function TitleBar() {
           <Minus className="size-4" />
         </IconBtn>
         <IconBtn title={maximized ? "还原" : "最大化"} onClick={() => void getCurrentWindow().toggleMaximize()}>
-          {maximized ? (
-            <span className="flex size-3.5 items-center justify-center">
-              <span className="size-3 rounded-[2px] border border-current" />
-            </span>
-          ) : (
-            <Square className="size-3.5" />
-          )}
+          {maximized ? <RestoreIcon /> : <Square className="size-3.5" />}
         </IconBtn>
         <IconBtn title="关闭（服务运行中会先停止服务）" danger onClick={() => void getCurrentWindow().close()}>
           <X className="size-4" />

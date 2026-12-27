@@ -1,7 +1,7 @@
-// 工具箱：把 --doctor / --verify-* / --torch-runtime 这些命令行工具变成按钮，输出原地展示。
+// 工具箱：把 --doctor / --verify-* / --torch-runtime 这些命令行工具变成按钮，支持实时输出与中途取消。
 
 import { useEffect, useRef, type ReactNode } from "react";
-import { Bug, Cpu, Download, FolderOpen, Package, RotateCw, ScrollText, ShieldCheck } from "lucide-react";
+import { Bug, Cpu, Download, FolderOpen, Package, RotateCw, ScrollText, ShieldCheck, Square } from "lucide-react";
 
 import { api } from "../lib/ipc";
 import { useStore } from "../lib/store";
@@ -9,7 +9,7 @@ import type { ToolId } from "../types";
 import { Button, cn } from "./ui";
 import { Sheet } from "./SettingsSheet";
 
-const TOOLS: { id: ToolId; label: string; hint: string; icon: ReactNode; danger?: boolean }[] = [
+const TOOLS: { id: ToolId; label: string; hint: string; icon: ReactNode }[] = [
   { id: "doctor", label: "系统诊断", hint: "检查运行时、Python、模型、FFmpeg，相当于 --doctor", icon: <Bug className="size-4" /> },
   { id: "verify_models", label: "校验模型完整性", hint: "逐文件重新计算 SHA-256，相当于 --verify-models", icon: <ShieldCheck className="size-4" /> },
   { id: "verify_runtime", label: "校验运行时文件", hint: "检查已安装的业务源码是否完整，相当于 --verify-runtime", icon: <Package className="size-4" /> },
@@ -31,8 +31,10 @@ const FOLDERS = [
 
 export function ToolboxSheet({ onClose, onRepair }: { onClose: () => void; onRepair: () => void }) {
   const toolRunning = useStore((s) => s.toolRunning);
+  const toolCancelling = useStore((s) => s.toolCancelling);
   const toolOutput = useStore((s) => s.toolOutput);
   const runTool = useStore((s) => s.runTool);
+  const cancelTool = useStore((s) => s.cancelTool);
   const phase = useStore((s) => s.snapshot.phase);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -41,7 +43,8 @@ export function ToolboxSheet({ onClose, onRepair }: { onClose: () => void; onRep
     if (el) el.scrollTop = el.scrollHeight;
   }, [toolOutput]);
 
-  const busy = phase !== "idle" && phase !== "failed";
+  const busy = phase === "installing" || phase === "running" || phase === "stopping";
+  const repairDisabled = toolRunning !== null || phase === "stopping";
 
   return (
     <Sheet title="工具箱" onClose={onClose} wide>
@@ -68,7 +71,7 @@ export function ToolboxSheet({ onClose, onRepair }: { onClose: () => void; onRep
         ))}
         <button
           type="button"
-          disabled={toolRunning !== null || busy}
+          disabled={repairDisabled}
           onClick={onRepair}
           className="flex cursor-pointer flex-col items-start gap-1 rounded-xl border border-line bg-surface-2 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-3 disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -76,10 +79,10 @@ export function ToolboxSheet({ onClose, onRepair }: { onClose: () => void; onRep
             <RotateCw className="size-4" />
             修复并重启
           </span>
-          <span className="text-xs leading-snug text-dim">重新释放运行时并校验模型后启动（--repair）。会先停止当前服务。</span>
+          <span className="text-xs leading-snug text-dim">重新释放运行时并校验模型后启动（--repair）；运行中会先优雅停止当前服务。</span>
         </button>
       </div>
-      {busy && <p className="mt-2 text-xs text-warn">服务运行中不能执行维护操作，请先停止服务。</p>}
+      {busy && <p className="mt-2 text-xs text-warn">服务运行中不能执行诊断或 Torch 切换，请先停止服务；“修复并重启”会自动先停止。</p>}
 
       <h3 className="mt-6 mb-2 text-[11px] font-semibold tracking-[0.14em] text-faint">打开目录</h3>
       <div className="flex flex-wrap gap-2">
@@ -91,19 +94,30 @@ export function ToolboxSheet({ onClose, onRepair }: { onClose: () => void; onRep
         ))}
       </div>
 
-      <h3 className="mt-6 mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-[0.14em] text-faint">
-        <ScrollText className="size-3.5" />
-        输出
-      </h3>
+      <div className="mt-6 mb-2 flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.14em] text-faint">
+          <ScrollText className="size-3.5" />
+          输出
+        </h3>
+        {toolRunning !== null && (
+          <Button size="sm" variant="danger" className="h-7 px-2.5 text-xs" loading={toolCancelling} onClick={() => void cancelTool()}>
+            <Square className="size-3" />
+            {toolCancelling ? "正在取消…" : "取消当前操作"}
+          </Button>
+        )}
+      </div>
       <div ref={bodyRef} className="h-64 overflow-y-auto rounded-xl border border-line bg-[#0c0c10] p-3 font-mono text-[12px] leading-relaxed select-text">
         {toolOutput.length === 0 && <span className="text-faint">选择上方任意工具后，输出会显示在这里。</span>}
         {toolOutput.map((line, i) =>
           line.done ? (
-            <div key={i} className={cn("mt-1 font-sans font-medium", line.code === 0 ? "text-ok" : "text-danger")}>
+            <div key={`done-${i}`} className={cn("mt-1 font-sans font-medium", line.code === 0 ? "text-ok" : "text-danger")}>
               ── 完成，退出码 {line.code}
             </div>
           ) : (
-            <div key={i} className={cn("whitespace-pre-wrap break-all", line.stream === "stderr" && "text-warn")}>
+            <div
+              key={`${i}-${line.stream}`}
+              className={cn("whitespace-pre-wrap break-all", line.stream === "stderr" && "text-warn", line.stream === "host" && "text-accent")}
+            >
               {line.line}
             </div>
           ),

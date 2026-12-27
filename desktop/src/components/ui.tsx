@@ -1,7 +1,7 @@
 // 无依赖的基础控件：按钮、开关、下拉、徽标。统一圆角与状态色，保持剪映式的克制感。
 
 import type { ButtonHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
-import { LoaderCircle } from "lucide-react";
+import { ChevronDown, LoaderCircle } from "lucide-react";
 import { clsx, type ClassValue } from "./clsx";
 
 export function cn(...inputs: ClassValue[]) {
@@ -78,15 +78,18 @@ export function Toggle({
 
 export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select
-      className={cn(
-        "h-10 cursor-pointer appearance-none rounded-[10px] border border-line bg-surface-2 px-3 pr-9 text-sm text-fg outline-none transition-colors focus:border-accent",
-        className,
-      )}
-      {...props}
-    >
-      {children}
-    </select>
+    <span className={cn("relative inline-flex items-center", className)}>
+      <select
+        className="blc-select h-10 w-full cursor-pointer appearance-none rounded-[10px] border border-line bg-surface-2 px-3 pr-9 text-sm text-fg outline-none transition-colors hover:border-line-strong focus:border-accent"
+        {...props}
+      >
+        {children}
+      </select>
+      <ChevronDown
+        aria-hidden
+        className="pointer-events-none absolute right-2.5 size-4 text-dim"
+      />
+    </span>
   );
 }
 

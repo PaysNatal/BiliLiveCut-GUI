@@ -36,6 +36,21 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, String
 #[tauri::command]
 pub async fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> Result<Settings, String> {
     settings.with_models.retain(|m| matches!(m.as_str(), "qwen3_asr" | "sensevoice"));
+    if !matches!(settings.pip_index.as_str(), "aliyun" | "tuna" | "official") {
+        settings.pip_index = "aliyun".into();
+    }
+    if !matches!(settings.close_behavior.as_str(), "stop" | "tray") {
+        settings.close_behavior = "stop".into();
+    }
+    if let Some(raw) = settings.hf_endpoint.as_deref().map(str::trim) {
+        if raw.is_empty() {
+            settings.hf_endpoint = None;
+        } else if !(raw.starts_with("https://") || raw.starts_with("http://")) {
+            return Err("模型镜像地址必须以 http:// 或 https:// 开头".into());
+        } else {
+            settings.hf_endpoint = Some(raw.trim_end_matches('/').to_string());
+        }
+    }
     let path = state.lock().settings_path.clone();
     settings::write_settings(&path, &settings)?;
     state.lock().settings = settings.clone();
@@ -66,6 +81,7 @@ pub async fn preflight(app: AppHandle) -> Result<preflight::PreflightReport, Str
         let mut inner = state.lock();
         inner.snapshot.launcher = report.launcher.clone();
         inner.snapshot.layout = report.layout.clone();
+        inner.snapshot.fresh_install = report.fresh_install;
     }
     launcher::emit_state(&app);
     Ok(report)
@@ -97,6 +113,7 @@ pub async fn pick_launcher(app: AppHandle, state: State<'_, AppState>) -> Result
         inner.snapshot.launcher = Some(path.to_string_lossy().into_owned());
         inner.snapshot.app_root = Some(dir.to_string_lossy().into_owned());
         inner.snapshot.layout = layout.into();
+        inner.snapshot.fresh_install = !dir.join(".venv").exists();
     }
     launcher::emit_state(&app);
     Ok(Some(updated))
@@ -125,6 +142,11 @@ pub async fn start(app: AppHandle, options: StartOptions) -> Result<(), String> 
 }
 
 #[tauri::command]
+pub async fn repair_and_start(app: AppHandle) -> Result<(), String> {
+    launcher::repair_and_start(&app)
+}
+
+#[tauri::command]
 pub async fn stop(app: AppHandle) -> Result<(), String> {
     launcher::stop(&app)
 }
@@ -132,6 +154,30 @@ pub async fn stop(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn run_tool(app: AppHandle, tool: String) -> Result<(), String> {
     launcher::run_tool(&app, &tool)
+}
+
+#[tauri::command]
+pub async fn cancel_tool(app: AppHandle) -> Result<(), String> {
+    launcher::cancel_tool(&app)
+}
+
+/// 同步外壳抽屉（设置/工具箱）开关状态，确保抽屉打开时内嵌控制台不盖在最上层。
+#[tauri::command]
+pub async fn set_panel_open(app: AppHandle, open: bool) -> Result<(), String> {
+    let should_show = {
+        let state = app.state::<AppState>();
+        let mut inner = state.lock();
+        inner.panel_open = open;
+        !open && inner.snapshot.console_ready
+    };
+    if open {
+        console::hide(&app);
+    } else if should_show {
+        let url = console_url(&app)?;
+        console::ensure(&app, &url)?;
+        console::show(&app);
+    }
+    Ok(())
 }
 
 /// 当前控制台地址：优先用启动器上报的，否则按持久化端口拼接。
@@ -229,20 +275,26 @@ pub async fn quit(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 优雅退出：服务运行中则先请求停止，由 supervise 线程在进程退出后结束应用。
+/// 优雅退出：服务或维护工具运行中则先请求停止，待退出后由监管线程结束应用。
 pub fn begin_quit(app: &AppHandle) {
-    let busy = {
+    let (launcher_busy, tool_busy) = {
         let state = app.state::<AppState>();
         let mut inner = state.lock();
-        let busy = inner.snapshot.is_busy();
-        if busy {
+        let launcher_busy = inner.snapshot.is_busy();
+        let tool_busy = inner.tool_process.is_some();
+        if launcher_busy || tool_busy {
             inner.pending_exit = true;
+            inner.pending_restart_repair = false;
         }
-        busy
+        (launcher_busy, tool_busy)
     };
-    if busy {
+    if launcher_busy {
         let _ = launcher::stop(app);
-    } else {
+    }
+    if tool_busy {
+        let _ = launcher::cancel_tool(app);
+    }
+    if !launcher_busy && !tool_busy {
         app.exit(0);
     }
 }

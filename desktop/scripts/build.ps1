@@ -1,15 +1,15 @@
-<#
+﻿<#
 .SYNOPSIS
   一键构建 BiliLiveCut 桌面版：打补丁的 Portable Lite 启动器 + Tauri 外壳，并组装成可分发的文件夹。
 
 .DESCRIPTION
-  两条构建链路都被封装在这里，并把国内网络需要的配置固定下来：
+  两条构建链路都被封装在这里，默认启用国内网络镜像（可用 -OfficialNetwork 切换为官方源）：
   - uv / pip 走阿里云 PyPI 镜像，并绕过系统里残留的 WinINet 代理设置；
   - npm 走 npmmirror；
   - crates.io 走 rsproxy 镜像（desktop\src-tauri\.cargo\config.toml）。
 
   产物：desktop\release\BiliLiveCut-GUI\
-      BiliLiveCut-GUI.exe          Tauri 外壳
+      BiliLiveCut-GUI.exe               Tauri 外壳
       BiliLiveCut-Portable-Lite-*.exe   带宿主协议补丁的启动器
       使用说明.txt
 
@@ -18,9 +18,11 @@
 .PARAMETER SkipGui
   跳过 Tauri 外壳构建。
 .PARAMETER Fresh
-  强制重建 Payload 与启动器。
+  强制重建 Payload、启动器与前端依赖。
 .PARAMETER Debug
   构建调试版外壳（tauri build --debug），便于排查问题。
+.PARAMETER OfficialNetwork
+  使用官方 PyPI / npm 源，不注入国内镜像和 NO_PROXY=* 覆盖。
 
 .EXAMPLE
   pwsh desktop\scripts\build.ps1
@@ -30,7 +32,8 @@ param(
   [switch]$SkipLite,
   [switch]$SkipGui,
   [switch]$Fresh,
-  [switch]$Debug
+  [switch]$Debug,
+  [switch]$OfficialNetwork
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,11 +42,13 @@ $Repo = Split-Path -Parent $Desktop
 $Portable = Join-Path $Repo "packaging\portable"
 $VenvPython = Join-Path $Portable ".venv\Scripts\python.exe"
 
-# 国内网络：镜像 + 绕过 WinINet 里可能残留的代理设置（uv 会读取它）。
-$env:NO_PROXY = "*"
-$env:no_proxy = "*"
-$env:UV_DEFAULT_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
-$env:npm_config_registry = "https://registry.npmmirror.com"
+if (-not $OfficialNetwork) {
+  # 国内网络：镜像 + 绕过 WinINet 里可能残留的代理设置（uv 会读取它）。
+  $env:NO_PROXY = "*"
+  $env:no_proxy = "*"
+  $env:UV_DEFAULT_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
+  $env:npm_config_registry = "https://registry.npmmirror.com"
+}
 # 构建启动器不需要编译 C / Rust 扩展；Payload 会在自己的暂存目录里编译原生模块。
 $env:BLC_SKIP_C_EXTENSIONS = "1"
 $env:BLC_SKIP_RUST_EXTENSION = "1"
@@ -85,7 +90,10 @@ if (-not $SkipGui) {
   Step "构建 Tauri 外壳"
   Push-Location $Desktop
   try {
-    if (-not (Test-Path "node_modules")) { npm install --no-audit --no-fund; if ($LASTEXITCODE -ne 0) { throw "npm install 失败" } }
+    if ($Fresh -or -not (Test-Path "node_modules")) {
+      npm ci --no-audit --no-fund
+      if ($LASTEXITCODE -ne 0) { throw "npm ci 失败" }
+    }
     $tauriArgs = @("run", "tauri", "--", "build")
     if ($Debug) { $tauriArgs += "--debug" }
     npm @tauriArgs
@@ -96,12 +104,31 @@ if (-not $SkipGui) {
 Step "组装分发目录"
 $Release = Join-Path $Desktop "release\BiliLiveCut-GUI"
 New-Item -ItemType Directory -Force -Path $Release | Out-Null
+
 $Profile = if ($Debug) { "debug" } else { "release" }
 $GuiExe = Get-ChildItem (Join-Path $Desktop "src-tauri\target\$Profile\*.exe") -ErrorAction SilentlyContinue |
-  Where-Object { $_.Name -notmatch "build-script|deps" } | Select-Object -First 1
-if ($GuiExe) { Copy-Item $GuiExe.FullName (Join-Path $Release "BiliLiveCut-GUI.exe") -Force }
-$Lite = Get-ChildItem (Join-Path $Portable "dist\lite\BiliLiveCut-Portable-Lite-*.exe") -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($Lite) { Copy-Item $Lite.FullName $Release -Force }
+  Where-Object { $_.Name -notmatch "build-script|deps" } |
+  Sort-Object LastWriteTime -Descending |
+  Select-Object -First 1
+if (-not $SkipGui -and -not $GuiExe) {
+  throw "未找到已构建的 Tauri 可执行文件：$Desktop\src-tauri\target\$Profile"
+}
+if ($GuiExe) {
+  Copy-Item $GuiExe.FullName (Join-Path $Release "BiliLiveCut-GUI.exe") -Force
+}
+
+$Lite = Get-ChildItem (Join-Path $Portable "dist\lite\BiliLiveCut-Portable-Lite-*.exe") -ErrorAction SilentlyContinue |
+  Sort-Object LastWriteTime -Descending |
+  Select-Object -First 1
+if (-not $SkipLite -and -not $Lite) {
+  throw "未找到已构建的 Portable Lite 启动器：$Portable\dist\lite"
+}
+if ($Lite) {
+  # 清理旧版本的 Lite 启动器，避免 locate_launcher 在多版本并存时选中过期文件。
+  Get-ChildItem (Join-Path $Release "BiliLiveCut-Portable-Lite-*.exe") -ErrorAction SilentlyContinue | Remove-Item -Force
+  Copy-Item $Lite.FullName $Release -Force
+}
+
 Copy-Item (Join-Path $Desktop "scripts\使用说明.txt") $Release -Force
 
 Write-Host ""

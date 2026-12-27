@@ -35,8 +35,11 @@ pub fn run() {
             commands::pick_launcher,
             commands::pick_engine_pack,
             commands::start,
+            commands::repair_and_start,
             commands::stop,
             commands::run_tool,
+            commands::cancel_tool,
+            commands::set_panel_open,
             commands::open_console_in_browser,
             commands::open_url,
             commands::open_path,
@@ -73,8 +76,10 @@ pub fn run() {
                     let state = app.state::<AppState>();
                     let inner = state.lock();
                     (
-                        inner.snapshot.is_busy(),
-                        inner.settings.close_behavior == "tray" && inner.snapshot.phase == Phase::Running,
+                        inner.has_active_work(),
+                        inner.settings.close_behavior == "tray"
+                            && inner.snapshot.phase == Phase::Running
+                            && inner.tool_process.is_none(),
                     )
                 };
                 if !busy {

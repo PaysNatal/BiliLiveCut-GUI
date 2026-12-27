@@ -26,6 +26,7 @@ html,
 body,
 #root {
   height: 100%;
+  color-scheme: dark;
 }
 
 body {
@@ -45,6 +46,47 @@ textarea,
 select {
   user-select: text;
   font: inherit;
+}
+
+/* 支持可定制 select 的现代 Edge WebView2 直接渲染深色下拉面板，旧版优雅退化到系统深色下拉。 */
+@supports (appearance: base-select) {
+  .blc-select,
+  .blc-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .blc-select {
+    align-items: center;
+  }
+
+  .blc-select::picker-icon {
+    display: none;
+  }
+
+  .blc-select::picker(select) {
+    background: var(--color-surface-2);
+    color: var(--color-fg);
+    border: 1px solid var(--color-line-strong);
+    border-radius: 10px;
+    padding: 4px;
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.5);
+  }
+
+  .blc-select option {
+    padding: 6px 10px;
+    border-radius: 6px;
+    color: var(--color-fg);
+    cursor: pointer;
+  }
+
+  .blc-select option:hover,
+  .blc-select option:focus-visible {
+    background: var(--color-surface-3);
+  }
+
+  .blc-select option::checkmark {
+    color: var(--color-accent);
+  }
 }
 
 /* 细而暗的滚动条，避免默认灰条破坏深色界面。 */
@@ -91,7 +133,9 @@ select {
   }
 }
 .animate-blink {
-  animation: blink 1.2s ease-in-out infinite;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: blink 1.2s ease-in-out infinite;
+  }
 }
 
 @keyframes rise {
@@ -105,7 +149,9 @@ select {
   }
 }
 .animate-rise {
-  animation: rise 0.32s ease-out both;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: rise 0.32s ease-out both;
+  }
 }
 
 @keyframes slide-in {
@@ -119,7 +165,9 @@ select {
   }
 }
 .animate-slide-in {
-  animation: slide-in 0.26s ease-out both;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: slide-in 0.26s ease-out both;
+  }
 }
 
 @keyframes indeterminate {
@@ -141,4 +189,7 @@ select {
   width: 40%;
   background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
   animation: indeterminate 1.4s ease-in-out infinite;
+  @media (prefers-reduced-motion: reduce) {
+    animation-duration: 8s;
+  }
 }

@@ -18,10 +18,11 @@ interface Store {
   webPort: number;
   panel: Panel;
   logOpen: boolean;
-  /** 内嵌控制台当前是否覆盖在内容区上。 */
+  /** 内嵌控制台当前是否处于就绪状态（抽屉未打开时覆盖内容区）。 */
   consoleEmbedded: boolean;
   toolOutput: ToolOutput[];
   toolRunning: ToolId | null;
+  toolCancelling: boolean;
   booted: boolean;
   busyAction: boolean;
 
@@ -30,10 +31,14 @@ interface Store {
   setPanel: (panel: Panel) => Promise<void>;
   toggleLog: () => void;
   start: (repair?: boolean) => Promise<void>;
+  repairAndStart: () => Promise<void>;
   stop: () => Promise<void>;
   runTool: (tool: ToolId) => Promise<void>;
+  cancelTool: () => Promise<void>;
   saveSettings: (settings: Settings) => Promise<void>;
-  refreshPreflight: () => Promise<void>;
+  pickLauncher: () => Promise<Settings | null>;
+  refreshWebPort: () => Promise<number>;
+  refreshPreflight: () => Promise<PreflightReport>;
   setBusy: (busy: boolean) => Promise<void>;
 }
 
@@ -41,6 +46,7 @@ const idleSnapshot: Snapshot = {
   phase: "idle",
   steps: [],
   current: null,
+  progress: null,
   console_url: null,
   console_ready: false,
   error: null,
@@ -74,6 +80,7 @@ export const useStore = create<Store>((set, get) => ({
   consoleEmbedded: false,
   toolOutput: [],
   toolRunning: null,
+  toolCancelling: false,
   booted: false,
   busyAction: false,
 
@@ -92,7 +99,7 @@ export const useStore = create<Store>((set, get) => ({
       events.onTool((output) =>
         set((s) =>
           output.done
-            ? { toolRunning: null, toolOutput: [...s.toolOutput, output] }
+            ? { toolRunning: null, toolCancelling: false, toolOutput: [...s.toolOutput, output] }
             : { toolOutput: [...s.toolOutput.slice(-2000), output] },
         ),
       ),
@@ -103,10 +110,19 @@ export const useStore = create<Store>((set, get) => ({
       api.getSettings(),
       api.getWebPort(),
     ]);
-    set({ snapshot, logs, settings, webPort, booted: true, logOpen: logs.length > 0 });
+    set({
+      snapshot,
+      logs,
+      settings,
+      webPort,
+      booted: true,
+      logOpen: logs.length > 0,
+      consoleEmbedded: snapshot.console_ready,
+    });
     await api.windowReady();
-    await get().refreshPreflight();
-    if (settings.auto_start && snapshot.phase === "idle") {
+    const report = await get().refreshPreflight();
+    // 仅在环境就绪且非首次部署时自动启动：首次运行留给用户确认环境提示、端口和镜像设置。
+    if (settings.auto_start && snapshot.phase === "idle" && report.ready && !report.fresh_install) {
       await get().start();
     }
   },
@@ -114,14 +130,20 @@ export const useStore = create<Store>((set, get) => ({
   refreshPreflight: async () => {
     const preflight = await api.preflight();
     set({ preflight });
+    return preflight;
+  },
+
+  refreshWebPort: async () => {
+    const webPort = await api.getWebPort();
+    set({ webPort });
+    return webPort;
   },
 
   setPanel: async (panel) => {
     const current = get();
     const next = current.panel === panel ? "none" : panel;
-    // 面板渲染在外壳 webview 里，会被内嵌控制台盖住；有面板时先藏起控制台。
-    if (next !== "none" && current.consoleEmbedded) await api.hideConsole();
-    if (next === "none" && current.consoleEmbedded) await api.showConsole();
+    // 面板渲染在外壳 webview 里，会被内嵌控制台盖住；由 Rust 统一协调 panel_open 与子 webview 显隐。
+    await api.setPanelOpen(next !== "none");
     set({ panel: next });
   },
 
@@ -130,7 +152,23 @@ export const useStore = create<Store>((set, get) => ({
   start: async (repair = false) => {
     set({ busyAction: true });
     try {
+      await api.setPanelOpen(false);
       await api.start(repair);
+      set({ logOpen: true, panel: "none" });
+    } catch (error) {
+      set((s) => ({
+        snapshot: { ...s.snapshot, phase: "failed", error: { message: String(error), log_path: null } },
+      }));
+    } finally {
+      set({ busyAction: false });
+    }
+  },
+
+  repairAndStart: async () => {
+    set({ busyAction: true });
+    try {
+      await api.setPanelOpen(false);
+      await api.repairAndStart();
       set({ logOpen: true, panel: "none" });
     } catch (error) {
       set((s) => ({
@@ -151,13 +189,26 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   runTool: async (tool) => {
-    set({ toolRunning: tool, toolOutput: [] });
+    set({ toolRunning: tool, toolCancelling: false, toolOutput: [] });
     try {
       await api.runTool(tool);
     } catch (error) {
       set((s) => ({
         toolRunning: null,
+        toolCancelling: false,
         toolOutput: [...s.toolOutput, { tool, line: String(error), stream: "host", done: false, code: null }],
+      }));
+    }
+  },
+
+  cancelTool: async () => {
+    set({ toolCancelling: true });
+    try {
+      await api.cancelTool();
+    } catch (error) {
+      set((s) => ({
+        toolCancelling: false,
+        toolOutput: [...s.toolOutput, { tool: s.toolRunning ?? "", line: String(error), stream: "stderr", done: false, code: null }],
       }));
     }
   },
@@ -167,6 +218,14 @@ export const useStore = create<Store>((set, get) => ({
     set({ settings: saved });
   },
 
+  pickLauncher: async () => {
+    const updated = await api.pickLauncher();
+    if (!updated) return null;
+    const [webPort, preflight] = await Promise.all([api.getWebPort(), api.preflight()]);
+    set({ settings: updated, webPort, preflight });
+    return updated;
+  },
+
   setBusy: async (busy) => set({ busyAction: busy }),
 }));
 
@@ -174,9 +233,7 @@ export const useStore = create<Store>((set, get) => ({
 export function phaseMeta(snapshot: Snapshot): { label: string; tone: "ok" | "busy" | "warn" | "danger" | "idle" } {
   switch (snapshot.phase) {
     case "running":
-      return snapshot.console_ready
-        ? { label: "运行中", tone: "ok" }
-        : { label: "恢复中", tone: "warn" };
+      return snapshot.console_ready ? { label: "运行中", tone: "ok" } : { label: "恢复中", tone: "warn" };
     case "installing":
       return { label: snapshot.current ? `部署中 · 第 ${snapshot.current} 步` : "正在启动", tone: "busy" };
     case "stopping":

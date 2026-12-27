@@ -13,8 +13,7 @@ export default function App() {
   const panel = useStore((s) => s.panel);
   const setPanel = useStore((s) => s.setPanel);
   const consoleEmbedded = useStore((s) => s.consoleEmbedded);
-  const start = useStore((s) => s.start);
-  const stop = useStore((s) => s.stop);
+  const repairAndStart = useStore((s) => s.repairAndStart);
 
   useEffect(() => {
     void bootstrap();
@@ -24,18 +23,14 @@ export default function App() {
     <div className="flex h-full flex-col overflow-hidden bg-bg text-fg">
       <TitleBar />
       <main className="relative min-h-0 flex-1">
-        {/* 内嵌控制台是同一窗口里的第二个 webview，会盖住这里的内容区。 */}
-        {!consoleEmbedded && (booted ? <Home /> : <Splash />)}
+        {/* 内嵌控制台是同一窗口里的第二个 webview；打开抽屉时后端会隐藏它，因此这里一并保留 Home 背景。 */}
+        {(!consoleEmbedded || panel !== "none") && (booted ? <Home /> : <Splash />)}
         {panel === "settings" && <SettingsSheet onClose={() => void setPanel("none")} />}
         {panel === "toolbox" && (
           <ToolboxSheet
             onClose={() => void setPanel("none")}
             onRepair={() => {
-              void setPanel("none");
-              void (async () => {
-                if (useStore.getState().snapshot.phase !== "idle") await stop();
-                await start(true);
-              })();
+              void repairAndStart();
             }}
           />
         )}

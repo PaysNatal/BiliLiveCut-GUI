@@ -17,10 +17,23 @@ export interface ErrorInfo {
   log_path: string | null;
 }
 
+export interface ProgressInfo {
+  phase: string;
+  label: string;
+  completed: number | null;
+  total: number | null;
+  unit: string;
+  percent: number | null;
+  rate_bps: number | null;
+  eta_s: number | null;
+  elapsed_s: number | null;
+}
+
 export interface Snapshot {
   phase: Phase;
   steps: StepState[];
   current: number | null;
+  progress: ProgressInfo | null;
   console_url: string | null;
   console_ready: boolean;
   error: ErrorInfo | null;
@@ -36,6 +49,7 @@ export interface Snapshot {
 }
 
 export interface LogLine {
+  id: number;
   ts: number;
   stream: string;
   text: string;
@@ -49,6 +63,7 @@ export interface Settings {
   fallback_online: boolean;
   engine_pack: string | null;
   pip_index: PipIndex;
+  hf_endpoint: string | null;
   close_behavior: CloseBehavior;
 }
 
@@ -56,6 +71,7 @@ export interface CheckItem {
   id: string;
   title: string;
   ok: boolean;
+  warn: boolean;
   detail: string;
   hint: string | null;
   link: string | null;
@@ -68,7 +84,9 @@ export interface PreflightReport {
   ffmpeg: CheckItem;
   ffprobe: CheckItem;
   disk: CheckItem;
+  directory: CheckItem;
   free_gb: number;
+  fresh_install: boolean;
   ready: boolean;
 }
 

@@ -1,0 +1,85 @@
+# BiliLiveCut-GUI 桌面版持续验证（宿主协议测试 + 前端类型/构建 + Windows Rust 单元测试）
+
+name: Desktop GUI
+
+on:
+  push:
+    branches: [gui]
+    paths:
+      - "desktop/**"
+      - "packaging/portable/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    branches: [gui]
+    paths:
+      - "desktop/**"
+      - "packaging/portable/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  host-link-tests:
+    name: "Python host_link tests (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest pytest-timeout filelock psutil python-dotenv loguru sqlalchemy tqdm ruff
+
+      - name: Lint modified launcher files
+        run: ruff check packaging/portable/src/blc_portable/console.py packaging/portable/src/blc_portable/launcher/host_link.py packaging/portable/src/blc_portable/launcher/progress.py packaging/portable/src/blc_portable/launcher/main.py packaging/portable/tests/test_host_link.py
+
+      - name: Run host_link and progress tests
+        run: python -m pytest packaging/portable/tests/test_host_link.py packaging/portable/tests/test_console_encoding.py packaging/portable/tests/test_model_progress.py --fail-on-skip -v
+
+  desktop-windows:
+    name: "Tauri frontend + Rust tests (windows-latest)"
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop frontend dependencies
+        run: npm --prefix desktop ci
+
+      - name: Typecheck and build desktop frontend
+        run: |
+          npm --prefix desktop run typecheck
+          npm --prefix desktop run build
+
+      - name: Use official crates.io in GitHub Actions
+        shell: pwsh
+        run: |
+          if (Test-Path desktop/src-tauri/.cargo/config.toml) {
+            Remove-Item desktop/src-tauri/.cargo/config.toml -Force
+          }
+
+      - name: Run Tauri Rust unit tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked

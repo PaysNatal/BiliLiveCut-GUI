@@ -42,6 +42,7 @@
 
 1. 每个阶段边界在 stdout 追加一行 `BLC_EVENT=<json>`：
    `{"type":"step","index":3,"total":6,"state":"start|done|failed|cancelled","label":"准备 Python 环境"}`、
+   `{"type":"progress","phase":"download","label":...,"percent":...,"rate_bps":...,"eta_s":...}`、
    `{"type":"url","url":...,"port":...}`、`{"type":"ready","url":...}`、`{"type":"error","message":...,"log":...}`、
    `{"type":"service","state":"restarting",...}`、`{"type":"trace","message":...}`、`{"type":"stopped"}`、
    `{"type":"exited","code":0}`。
@@ -124,7 +125,7 @@ BiliLiveCut-GUI/
 ```
 
 - Lite 与 Full 两种上游布局都能用：目录里有 `portable-python\` 和 `vendor\wheels\` 时外壳自动识别为 Full 并跳过 Python/FFmpeg 检查。
-- 托管 venv 的 pip 镜像可在“设置 → 依赖下载源”切换（默认阿里云）。
+- 托管 venv 的 pip 镜像可在“设置 → 依赖下载源”切换（默认阿里云）；Hugging Face 模型下载镜像可在“设置 → 模型下载镜像”切换（透传为 `HF_ENDPOINT`）。
 - 用户自己的偏好保存在 `config\gui-settings.json`；Web 端口沿用上游契约 `config\launcher.json`（`{"schema":1,"web_port":N}`）。
 
 ## 已知边界
