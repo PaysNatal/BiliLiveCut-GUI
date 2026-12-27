@@ -30,6 +30,9 @@ STOP_COMMAND = "stop"
 _EXTERNAL_STOP = threading.Event()
 _ACTIVE_STOP_LOCK = threading.Lock()
 _ACTIVE_STOP: ServiceStop | None = None
+# 串行化 stdout 写入并追踪行尾，避免后台转发线程与 BLC_EVENT= 协议行交错撕裂。
+_STDOUT_LOCK = threading.RLock()
+_AT_LINE_START = True
 
 
 def host_mode_enabled(environ: dict[str, str] | None = None) -> bool:
@@ -44,7 +47,29 @@ def host_mode_enabled(environ: dict[str, str] | None = None) -> bool:
 
 def reset() -> None:
     """开始一次新的宿主托管启动前清除上一次的停止请求。"""
+    global _AT_LINE_START
     _EXTERNAL_STOP.clear()
+    with _STDOUT_LOCK:
+        _AT_LINE_START = True
+
+
+def write_stdout(text: str, *, flush: bool = True) -> None:
+    """在共享锁内向 stdout 写普通日志，确保不与结构化协议行交错。
+
+    :param text: 待输出文本。
+    :param flush: 是否立即刷新缓冲区。
+    """
+    global _AT_LINE_START
+    if not text:
+        return
+    stream = sys.stdout
+    if stream is None:
+        return
+    with _STDOUT_LOCK:
+        stream.write(text)
+        if flush:
+            stream.flush()
+        _AT_LINE_START = text.endswith(("\n", "\r"))
 
 
 def emit(event: dict[str, Any]) -> None:
@@ -52,16 +77,29 @@ def emit(event: dict[str, Any]) -> None:
 
     :param event: 可 JSON 序列化的事件对象。
     """
+    global _AT_LINE_START
     if not host_mode_enabled():
         return
     stream = sys.stdout
     if stream is None:
         return
+    payload = EVENT_PREFIX + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
     try:
-        stream.write(EVENT_PREFIX + json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
-        stream.flush()
+        with _STDOUT_LOCK:
+            prefix = "" if _AT_LINE_START else "\n"
+            stream.write(prefix + payload)
+            stream.flush()
+            _AT_LINE_START = True
     except (OSError, ValueError):
         pass
+
+
+def emit_progress(progress: dict[str, Any]) -> None:
+    """输出结构化模型下载/校验进度事件。
+
+    :param progress: 包含 phase/label/percent/completed/total/rate_bps/eta_s 等字段的进度字典。
+    """
+    emit({"type": "progress", **progress})
 
 
 def emit_step(index: int, total: int, state: str, label: str = "") -> None:

@@ -22,6 +22,10 @@ PREFIX = "BLC_MODEL_PROGRESS="
 
 # 宿主托管模式下由 Launcher 注入的停止检查；返回 True 时按 Ctrl+C 同样的路径回收子进程树。
 STOP_CALLBACK: Callable[[], bool] | None = None
+# 宿主托管模式下由 Launcher 注入的结构化进度回调；模型准备子进程从不设置它。
+PROGRESS_CALLBACK: Callable[[dict[str, Any]], None] | None = None
+# 宿主托管模式下由 Launcher 注入的带锁 stdout 写入器，避免进度行与 BLC_EVENT= 交错。
+STDOUT_WRITE: Callable[[str], None] | None = None
 # tqdm 回收可能在同线程任意分配点重新发送事件，输出锁必须允许重入。
 _PRINT_LOCK = threading.RLock()
 
@@ -148,17 +152,37 @@ class ProgressDisplay:
             else (f" {count:g} {unit}" if count is not None else "")
         )
         speed = f" {rate / 1024**2:.2f} MiB/s" if rate and unit == "B" else ""
-        eta = f"{(total - count) / rate:.0f}s" if total and count is not None and total >= count and rate else "未知"
+        eta_seconds = (total - count) / rate if total and count is not None and total >= count and rate else None
+        eta = f"{eta_seconds:.0f}s" if eta_seconds is not None else "未知"
         names = {"prepare": "准备", "download": "下载", "verify": "校验", "install": "安装", "complete": "准备完成"}
+        elapsed_s = max(0.0, now - self.started)
         line = (
             f"  [{bar}] {names.get(phase, phase)} {label} | {progress}{amount}{speed}"
-            f" | 已用 {now - self.started:.0f}s | 预计剩余 {eta}"
+            f" | 已用 {elapsed_s:.0f}s | 预计剩余 {eta}"
         )
         line = _safe_line(line)
         ending = "\r" if self.stream.isatty() else "\n"
-        self.stream.write(line.ljust(len(self.last_line)) + ending)
-        self.stream.flush()
+        text = line.ljust(len(self.last_line)) + ending
+        if STDOUT_WRITE is not None and self.stream is sys.stdout:
+            STDOUT_WRITE(text)
+        else:
+            self.stream.write(text)
+            self.stream.flush()
         self.last_line = line
+        if PROGRESS_CALLBACK is not None:
+            PROGRESS_CALLBACK(
+                {
+                    "phase": phase,
+                    "label": _safe_line(label),
+                    "completed": count,
+                    "total": total,
+                    "unit": unit,
+                    "percent": round(percent * 100.0, 1) if percent is not None else None,
+                    "rate_bps": round(rate, 1) if rate is not None and unit == "B" else None,
+                    "eta_s": round(eta_seconds) if eta_seconds is not None else None,
+                    "elapsed_s": round(elapsed_s),
+                }
+            )
 
     def finish_line(self) -> None:
         """只结束显示行，不表示下载或验证成功。"""
@@ -231,14 +255,17 @@ def run_provisioner(command: list[str], *, cwd: str, env: dict[str, str]) -> sub
                 thread.start()
             closed = 0
             while closed < 2:
+                # 每次迭代顶部检查宿主停止请求：活跃下载每 0.5 秒就会产生事件，
+                # 不能只在 queue.Empty 分支检查，否则取消会拖到强杀超时。
+                if STOP_CALLBACK is not None and STOP_CALLBACK():
+                    raise KeyboardInterrupt
                 if not read_errors.empty():
                     raise RuntimeError("模型准备输出读取失败，无法确认子进程完整结果") from read_errors.get()
                 try:
                     channel, line = events.get(timeout=1)
                 except queue.Empty:
-                    # 宿主托管模式下由 Launcher 注入停止检查；模型准备子进程从不设置它。
                     if STOP_CALLBACK is not None and STOP_CALLBACK():
-                        raise KeyboardInterrupt
+                        raise KeyboardInterrupt from None
                     # 下载器退出后仍有后代持有管道时，先回收进程树才能收到 EOF。
                     if child.poll() is not None:
                         tree.terminate()
@@ -264,7 +291,10 @@ def run_provisioner(command: list[str], *, cwd: str, env: dict[str, str]) -> sub
                     line = _safe_line(line)
                     tails[channel].append(line[:2048])
                     display.finish_line()
-                    print(line, file=sys.stderr if channel == "stderr" else sys.stdout, flush=True)
+                    if channel == "stdout" and STDOUT_WRITE is not None:
+                        STDOUT_WRITE(line + "\n")
+                    else:
+                        print(line, file=sys.stderr if channel == "stderr" else sys.stdout, flush=True)
             returncode = child.wait()
             if not read_errors.empty():
                 raise RuntimeError("模型准备输出读取失败，无法确认子进程完整结果") from read_errors.get()

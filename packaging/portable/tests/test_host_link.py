@@ -136,12 +136,90 @@ def test_provisioner_stops_when_callback_requests_it(monkeypatch: MonkeyPatch) -
         progress.run_provisioner([sys.executable, "-c", "import time;time.sleep(30)"], cwd=os.getcwd(), env=dict(os.environ))
 
 
+def test_provisioner_stops_promptly_during_active_progress_stream(monkeypatch: MonkeyPatch) -> None:
+    """活跃下载持续输出进度事件时，STOP_CALLBACK 也必须在循环顶部立即生效，而非等 queue.Empty。"""
+    from blc_portable.launcher import progress
+
+    stop_flag = threading.Event()
+    monkeypatch.setattr(progress, "STOP_CALLBACK", stop_flag.is_set)
+    # 每 0.05 秒吐一次进度事件，绝不触发 events.get(timeout=1) 的 Empty。
+    script = (
+        "import json,sys,time\n"
+        "for i in range(400):\n"
+        "    print('BLC_MODEL_PROGRESS=' + json.dumps({'phase':'download','label':'model.bin','completed':i*1024,'total':409600,'unit':'B'}), flush=True)\n"
+        "    time.sleep(0.05)\n"
+    )
+    threading.Timer(0.3, stop_flag.set).start()
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        progress.run_provisioner([sys.executable, "-c", script], cwd=os.getcwd(), env=dict(os.environ))
+    assert time.monotonic() - started < 3.0, "活跃进度流中停止请求必须在短时间内中断，不能拖到超时"
+
+
+def test_progress_display_emits_structured_progress_callback(monkeypatch: MonkeyPatch) -> None:
+    from blc_portable.launcher import progress
+
+    received: list[dict[str, Any]] = []
+    monkeypatch.setattr(progress, "PROGRESS_CALLBACK", received.append)
+    stream = io.StringIO()
+    display = progress.ProgressDisplay(stream=stream)
+    display.update({"phase": "download", "label": "model.onnx", "completed": 50 * 1024**2, "total": 100 * 1024**2, "unit": "B"})
+    display.render(force=True)
+
+    assert len(received) >= 1
+    latest = received[-1]
+    assert latest["phase"] == "download"
+    assert latest["label"] == "model.onnx"
+    assert latest["percent"] == 50.0
+    assert latest["unit"] == "B"
+
+
+def test_emit_starts_new_line_after_partial_stdout_write(capsys: CaptureFixture[str], monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv(host_link.HOST_MODE_ENV, "1")
+    host_link.reset()
+    host_link.write_stdout("partial log without newline")
+    host_link.emit({"type": "ready", "url": "http://127.0.0.1:8000"})
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        "partial log without newline",
+        'BLC_EVENT={"type":"ready","url":"http://127.0.0.1:8000"}',
+    ]
+
+
+def test_concurrent_write_stdout_and_emit_never_interleave_protocol_lines(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setenv(host_link.HOST_MODE_ENV, "1")
+    host_link.reset()
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+
+    def writer() -> None:
+        for i in range(100):
+            host_link.write_stdout(f"service log line {i}\n")
+
+    def emitter() -> None:
+        for i in range(100):
+            host_link.emit({"type": "trace", "message": f"trace {i}"})
+
+    t1 = threading.Thread(target=writer)
+    t2 = threading.Thread(target=emitter)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    lines = buf.getvalue().splitlines()
+    events = [json.loads(line.removeprefix(host_link.EVENT_PREFIX)) for line in lines if line.startswith(host_link.EVENT_PREFIX)]
+    assert len(events) == 100
+    assert not any(host_link.EVENT_PREFIX in line and not line.startswith(host_link.EVENT_PREFIX) for line in lines)
+
+
 def test_run_launcher_emits_step_lifecycle_in_host_mode(
     tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]
 ) -> None:
-    from config.launcher_settings import LauncherConfig
-
     from blc_portable.launcher import main as launcher_module
+
+    from config.launcher_settings import LauncherConfig
 
     source_dir = tmp_path / "runtime" / "releases" / "x"
     source_dir.mkdir(parents=True)

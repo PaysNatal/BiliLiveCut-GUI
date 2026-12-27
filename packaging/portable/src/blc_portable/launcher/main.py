@@ -240,17 +240,19 @@ def _inspect_python(command: Sequence[str]) -> tuple[Path, tuple[int, int]] | No
             env=_python_environment(),
         )
     except subprocess.TimeoutExpired:
-        host_link.emit({"type": "trace", "message": f"探测 Python `{label}`：{time.monotonic() - started:.1f} 秒内无响应"})
+        elapsed = time.monotonic() - started
+        host_link.emit({"type": "trace", "message": f"探测 Python `{label}`：{elapsed:.1f} 秒内无响应"})
         return None
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
         host_link.emit({"type": "trace", "message": f"探测 Python `{label}`：失败（{exception_summary(exc)}）"})
         return None
     if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        suffix = f"，{detail.splitlines()[0][:120]}" if detail else ""
         host_link.emit(
             {
                 "type": "trace",
-                "message": f"探测 Python `{label}`：退出码 {result.returncode}"
-                + (f"，{(result.stderr or result.stdout).strip().splitlines()[0][:120]}" if (result.stderr or result.stdout).strip() else ""),
+                "message": f"探测 Python `{label}`：退出码 {result.returncode}{suffix}",
             }
         )
         return None
@@ -620,7 +622,9 @@ def _run_dependency_preflight(venv_python: Path) -> None:
     )
     command = [str(venv_python), "-c", script]
     try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, env=_python_environment())
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, env=_python_environment()
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(
             _format_process_failure(
@@ -901,10 +905,9 @@ def prepare_models(
     """
     if host_link.external_stop_requested():
         raise KeyboardInterrupt
-    # 宿主的停止请求需要打断长时间下载；钩子只在冻结端生效，模型准备子进程不会导入它。
+    # 宿主的停止请求与结构化进度需要透传给外壳；钩子只在冻结端生效，模型准备子进程不会导入它。
     from blc_portable.launcher import progress
 
-    progress.STOP_CALLBACK = host_link.external_stop_requested
     pack_info = get_engine_pack_info()
     if pack_info is None:
         from blc_portable.engine_pack.manifest import ARCHIVE_FILENAME, ENGINE_PACK_VERSION
@@ -955,6 +958,13 @@ def prepare_models(
     env["BLC_MODEL_PROGRESS"] = "1"
     from blc_portable.launcher.progress import run_provisioner
 
+    prev_stop = progress.STOP_CALLBACK
+    prev_progress = progress.PROGRESS_CALLBACK
+    prev_stdout = progress.STDOUT_WRITE
+    progress.STOP_CALLBACK = host_link.external_stop_requested
+    if host_link.host_mode_enabled():
+        progress.PROGRESS_CALLBACK = host_link.emit_progress
+        progress.STDOUT_WRITE = host_link.write_stdout
     try:
         result = run_provisioner(
             command,
@@ -972,6 +982,10 @@ def prepare_models(
                 root_exception=exception_summary(exc),
             )
         ) from exc
+    finally:
+        progress.STOP_CALLBACK = prev_stop
+        progress.PROGRESS_CALLBACK = prev_progress
+        progress.STDOUT_WRITE = prev_stdout
 
     stdout = result.stdout or ""
     stderr = result.stderr or ""
@@ -1367,7 +1381,7 @@ def _relay_console(output: BinaryIO, stop: ServiceStop) -> None:
         for line in output:
             if stop.close_deadline is None:
                 try:
-                    print(line.decode("utf-8", errors="replace"), end="", flush=True)
+                    host_link.write_stdout(line.decode("utf-8", errors="replace"), flush=True)
                 except OSError:
                     if stop.close_deadline is None:
                         raise
@@ -1496,9 +1510,12 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
         code = process.returncode
         # 外层健康检查超时也会关闭 stdin，仍应由本层按故障预算恢复。
         if code == MANUAL_STOP_FAILED_EXIT and not health_failed:
-            print("[ERROR] 人工关闭期间后台收尾失败，已停止自动恢复，请检查服务日志。")
+            message = "人工关闭期间后台收尾失败，已停止自动恢复，请检查服务日志。"
+            print(f"[ERROR] {message}")
+            host_link.emit({"type": "error", "message": message, "log": ""})
             return 1
         if manual_stop or stop.requested:
+            host_link.emit({"type": "stopped"})
             return code if code is not None and code >= 0 else 130
         if health_failed and code == 0:
             code = 1
