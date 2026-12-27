@@ -1,10 +1,10 @@
-//! 启动前的环境预检：用几秒钟回答“这台电脑能不能直接跑”。
+//! 启动前的完整包环境自检：核对随包组件与磁盘/目录权限是否就绪。
 //!
-//! 检查项与启动器自身的判定保持一致（启动器、Python 3.11/3.12、FFmpeg/FFprobe、磁盘空间、目录可写性），
-//! 并以面向新手的方式呈现结果与补救建议，而不是让用户对着黑窗口里的异常退出码发呆。
-//! 额外识别 uv 托管的解释器：``py -3.12`` 不一定能启动它，但它确实是完整可用的 CPython。
+//! 桌面版随包自带 Python 3.12、离线依赖包（vendor/wheels）与 FFmpeg/FFprobe，
+//! 不要求用户自行安装系统 Python 或 FFmpeg；自检重点是验证解压后的完整包是否齐全、
+//! 目录是否可写且无同步冲突，以及磁盘空间是否充足。
 
-use crate::settings::detect_layout;
+use crate::settings::{count_wheels, detect_layout};
 use crate::state::now_ms;
 use crate::util::{capture, disk_free_bytes, read_dotenv_value, which};
 use serde::Serialize;
@@ -21,11 +21,11 @@ pub struct CheckItem {
     pub ok: bool,
     /// 为 true 表示非阻断性警告（例如目录位于 OneDrive 同步路径中）。
     pub warn: bool,
-    /// 给用户看的一行说明，例如 ``Python 3.12.14 · C:\Python312\python.exe``。
+    /// 给用户看的一行说明。
     pub detail: String,
     /// 不通过或告警时的补救建议。
     pub hint: Option<String>,
-    /// 建议对应的链接（下载页）。
+    /// 建议对应的外部链接（如有）。
     pub link: Option<String>,
 }
 
@@ -34,12 +34,13 @@ pub struct PreflightReport {
     pub launcher: Option<String>,
     pub layout: String,
     pub python: CheckItem,
+    pub wheels: CheckItem,
     pub ffmpeg: CheckItem,
     pub ffprobe: CheckItem,
     pub disk: CheckItem,
     pub directory: CheckItem,
     pub free_gb: f64,
-    /// 程序目录中尚不存在 `.venv`：首次启动会进行完整依赖与模型下载。
+    /// 程序目录中尚不存在 `.venv`：首次启动会从随包依赖完成环境部署并准备语音模型。
     pub fresh_install: bool,
     /// 所有关键项（含启动器本身）都通过，可以直接启动。
     pub ready: bool,
@@ -86,7 +87,6 @@ fn uv_managed_python() -> Option<PathBuf> {
                     .is_some_and(|n| n.starts_with("cpython-3.12.") || n.starts_with("cpython-3.11."))
             })
             .collect();
-        // 同目录里可能同时有 3.11 与 3.12，优先 3.12。
         candidates.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
         if let Some(found) = candidates.into_iter().map(|path| path.join("python.exe")).find(|path| path.is_file()) {
             return Some(found);
@@ -95,10 +95,7 @@ fn uv_managed_python() -> Option<PathBuf> {
     None
 }
 
-/// 返回启动器能够使用的 Python 3.11/3.12。
-///
-/// 顺序与上游 ``_find_system_python`` 一致：随包 Python → ``py -3.12`` / ``py -3.11`` → ``python`` / ``python3``；
-/// 之后再到 uv 的托管目录里找。``launcher_dir`` 为 ``None`` 时跳过随包 Python。
+/// 返回启动器能够使用的 Python 3.11/3.12：优先随包 `portable-python`，开发调试时兼容系统/uv 解释器。
 pub fn find_python(launcher_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = launcher_dir {
         let bundled = dir.join("portable-python").join("python.exe");
@@ -126,9 +123,10 @@ pub fn find_python(launcher_dir: Option<&Path>) -> Option<PathBuf> {
 
 pub fn run(launcher: Option<&Path>, app_root: &Path) -> PreflightReport {
     let launcher_dir = launcher.map(|p| p.parent().unwrap_or(app_root).to_path_buf());
-    let layout = launcher_dir.as_deref().map(detect_layout).unwrap_or("lite");
-    let python = check_python(launcher_dir.as_deref(), layout);
-    let (ffmpeg, ffprobe) = check_media_tools(launcher_dir.as_deref(), app_root, layout);
+    let layout = launcher_dir.as_deref().map(detect_layout).unwrap_or("incomplete");
+    let python = check_python(launcher_dir.as_deref());
+    let wheels = check_wheels(launcher_dir.as_deref(), app_root);
+    let (ffmpeg, ffprobe) = check_media_tools(launcher_dir.as_deref(), app_root);
     let directory = check_directory(app_root);
     let free_bytes = disk_free_bytes(app_root).unwrap_or(0);
     let free_gb = free_bytes as f64 / 1024.0 / 1024.0 / 1024.0;
@@ -143,17 +141,19 @@ pub fn run(launcher: Option<&Path>, app_root: &Path) -> PreflightReport {
             format!("程序目录剩余 {free_gb:.1} GB（建议 ≥ {MIN_FREE_GB:.0} GB）")
         },
         hint: (free_bytes != 0 && free_gb < MIN_FREE_GB).then(|| {
-            "依赖与模型会占用数 GB。请把整个 BiliLiveCut 文件夹移到空间充足的磁盘，或清理空间后再试。".to_string()
+            "虚拟环境、语音模型和录播素材会占用数 GB 空间。请把整个 BiliLiveCut-GUI 文件夹移到空间充足的磁盘后再试。"
+                .to_string()
         }),
         link: None,
     };
     let launcher_ok = launcher.is_some_and(Path::is_file);
     let fresh_install = !app_root.join(".venv").exists();
-    let ready = launcher_ok && python.ok && ffmpeg.ok && ffprobe.ok && disk.ok && directory.ok;
+    let ready = launcher_ok && python.ok && wheels.ok && ffmpeg.ok && ffprobe.ok && disk.ok && directory.ok;
     PreflightReport {
         launcher: launcher.map(|p| p.to_string_lossy().into_owned()),
         layout: layout.into(),
         python,
+        wheels,
         ffmpeg,
         ffprobe,
         disk,
@@ -191,7 +191,7 @@ fn check_directory(app_root: &Path) -> CheckItem {
             warn: false,
             detail: format!("无法写入 {}", app_root.display()),
             hint: Some(
-                "请将整个 BiliLiveCut 文件夹移到普通可写目录（例如 D:\\BiliLiveCut），不要放在 Program Files 或只读目录中。"
+                "请将整个 BiliLiveCut-GUI 文件夹移到普通可写目录（例如 D:\\BiliLiveCut），不要放在 Program Files 或只读目录中。"
                     .into(),
             ),
             link: None,
@@ -219,53 +219,111 @@ fn check_directory(app_root: &Path) -> CheckItem {
     }
 }
 
-fn check_python(dir: Option<&Path>, layout: &str) -> CheckItem {
-    let mut item = CheckItem {
-        id: "python".into(),
-        title: "Python 3.11 / 3.12".into(),
-        ok: false,
-        warn: false,
-        detail: String::new(),
-        hint: None,
-        link: None,
-    };
+fn check_python(dir: Option<&Path>) -> CheckItem {
+    if let Some(d) = dir {
+        let bundled = d.join("portable-python").join("python.exe");
+        if bundled.is_file() {
+            return match probe_version(&bundled, &[]) {
+                Some((major, minor, _)) if !matches!((major, minor), (3, 11) | (3, 12)) => CheckItem {
+                    id: "python".into(),
+                    title: "随包 Python".into(),
+                    ok: false,
+                    warn: false,
+                    detail: format!("随包 Python {major}.{minor} 版本不受支持（仅支持 3.11 / 3.12）"),
+                    hint: Some("请重新解压完整压缩包，不要自行替换 portable-python\\ 目录。".into()),
+                    link: None,
+                },
+                probed => {
+                    let (major, minor) = probed.map(|(maj, min, _)| (maj, min)).unwrap_or((3, 12));
+                    CheckItem {
+                        id: "python".into(),
+                        title: "随包 Python".into(),
+                        ok: true,
+                        warn: false,
+                        detail: format!("Python {major}.{minor} · {}", bundled.display()),
+                        hint: None,
+                        link: None,
+                    }
+                }
+            };
+        }
+    }
     if let Some(exe) = find_python(dir) {
         let (major, minor, _) = probe_version(&exe, &[]).unwrap_or((3, 12, String::new()));
-        let source = if dir.is_some_and(|d| d.join("portable-python").join("python.exe") == exe) {
-            "随包 Python"
-        } else if exe.to_string_lossy().to_ascii_lowercase().contains("\\uv\\python\\") {
+        let source = if exe.to_string_lossy().to_ascii_lowercase().contains("\\uv\\python\\") {
             "uv 托管"
         } else {
             "系统"
         };
-        item.ok = true;
-        item.detail = format!("{source} · Python {major}.{minor} · {}", exe.display());
-        return item;
+        return CheckItem {
+            id: "python".into(),
+            title: "随包 Python".into(),
+            ok: true,
+            warn: true,
+            detail: format!("未找到随包 Python，暂用{source} Python {major}.{minor} · {}", exe.display()),
+            hint: Some(
+                "完整版应随包附带 portable-python\\ 目录。如果移动了程序，请保留整个 BiliLiveCut-GUI 文件夹完整。"
+                    .into(),
+            ),
+            link: None,
+        };
     }
-    // 找不到受支持版本时，仍把找到的最高版本告诉用户，避免“我明明装了 Python”的困惑。
-    let mut seen = String::new();
-    for program in ["python", "py"] {
-        if let Some(exe) = which(program) {
-            if let Some((major, minor, _)) = probe_version(&exe, &[]) {
-                seen = format!("找到 Python {major}.{minor}，但版本不受支持");
-                break;
-            }
-        }
+    CheckItem {
+        id: "python".into(),
+        title: "随包 Python".into(),
+        ok: false,
+        warn: false,
+        detail: "缺少 portable-python\\python.exe".into(),
+        hint: Some(
+            "完整版已自带 Python，无需单独安装。请重新解压完整压缩包，并保持整个 BiliLiveCut-GUI 文件夹完整，不要单独移动 exe。"
+                .into(),
+        ),
+        link: None,
     }
-    item.detail = if seen.is_empty() { "未找到可用的 Python 3.11 / 3.12".into() } else { seen };
-    item.hint = Some(if layout == "full" {
-        "Full 完整包缺少随包 portable-python\\python.exe，请重新解压完整发行包。".into()
-    } else {
-        "Lite 版需要电脑已安装 Python 3.11 或 3.12（安装时勾选 “Add python.exe to PATH”）。\
-         如果不想装 Python，请改用 Full 完整包（自带 Python 与 FFmpeg）。"
-            .into()
-    });
-    item.link = (layout != "full").then(|| "https://www.python.org/downloads/windows/".into());
-    item
 }
 
-/// 优先遵循上游 ``_media_tools`` 顺序：.env 显式配置 → 环境变量 → 程序目录 bin/ → PATH。
-fn find_media_tool(dir: Option<&Path>, app_root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+fn check_wheels(dir: Option<&Path>, app_root: &Path) -> CheckItem {
+    let count = dir.map(count_wheels).unwrap_or(0);
+    if count > 0 {
+        return CheckItem {
+            id: "wheels".into(),
+            title: "离线依赖包".into(),
+            ok: true,
+            warn: false,
+            detail: format!("已随包内置 {count} 个离线依赖包（vendor\\wheels）"),
+            hint: None,
+            link: None,
+        };
+    }
+    if app_root.join(".venv").is_dir() {
+        return CheckItem {
+            id: "wheels".into(),
+            title: "离线依赖包".into(),
+            ok: true,
+            warn: true,
+            detail: "未找到 vendor\\wheels，将复用已有 .venv".into(),
+            hint: Some(
+                "修复环境或重新部署依赖需要随包 vendor\\wheels 目录；建议保留完整压缩包中的该目录。".into(),
+            ),
+            link: None,
+        };
+    }
+    CheckItem {
+        id: "wheels".into(),
+        title: "离线依赖包".into(),
+        ok: false,
+        warn: false,
+        detail: "缺少 vendor\\wheels 离线依赖目录".into(),
+        hint: Some(
+            "完整版已内置全部 Python 运行依赖，无需联网下载。请重新解压完整压缩包，确保 vendor\\wheels 目录与程序在同一文件夹内。"
+                .into(),
+        ),
+        link: None,
+    }
+}
+
+/// 优先遵循上游 ``_media_tools`` 顺序：.env 显式配置 → 环境变量 → 随包 bin/ → PATH。
+fn find_media_tool(dir: Option<&Path>, app_root: &Path, name: &str) -> Result<Option<(PathBuf, bool)>, String> {
     let env_key = format!("{}_PATH", name.to_ascii_uppercase());
     if let Some(configured) = read_dotenv_value(app_root, &env_key).or_else(|| {
         std::env::var_os(&env_key)
@@ -275,27 +333,31 @@ fn find_media_tool(dir: Option<&Path>, app_root: &Path, name: &str) -> Result<Op
         let candidate = PathBuf::from(&configured);
         let resolved = if candidate.is_absolute() { candidate } else { app_root.join(candidate) };
         if resolved.is_file() {
-            return Ok(Some(resolved));
+            return Ok(Some((resolved, false)));
         }
         return Err(format!("{env_key} 指向的文件不存在：{configured}"));
     }
     if let Some(dir) = dir {
         let bundled = dir.join("bin").join(format!("{name}.exe"));
         if bundled.is_file() {
-            return Ok(Some(bundled));
+            return Ok(Some((bundled, true)));
         }
     }
-    Ok(which(&format!("{name}.exe")).or_else(|| which(name)))
+    Ok(which(&format!("{name}.exe")).or_else(|| which(name)).map(|p| (p, false)))
 }
 
-fn check_media_tools(dir: Option<&Path>, app_root: &Path, layout: &str) -> (CheckItem, CheckItem) {
+fn check_media_tools(dir: Option<&Path>, app_root: &Path) -> (CheckItem, CheckItem) {
     let make = |name: &str, title: &str| match find_media_tool(dir, app_root, name) {
-        Ok(Some(found)) => CheckItem {
+        Ok(Some((found, bundled))) => CheckItem {
             id: name.into(),
             title: title.into(),
             ok: true,
             warn: false,
-            detail: found.display().to_string(),
+            detail: if bundled {
+                format!("随包 · {}", found.display())
+            } else {
+                found.display().to_string()
+            },
             hint: None,
             link: None,
         },
@@ -305,7 +367,7 @@ fn check_media_tools(dir: Option<&Path>, app_root: &Path, layout: &str) -> (Chec
             ok: false,
             warn: false,
             detail: configured_err,
-            hint: Some("请修正 .env 或环境变量中的路径配置，或清空后让程序自动查找 bin\\ 目录和 PATH。".into()),
+            hint: Some("请修正 .env 或环境变量中的路径配置，或清空后恢复使用随包 bin\\ 目录。".into()),
             link: None,
         },
         Ok(None) => CheckItem {
@@ -313,15 +375,12 @@ fn check_media_tools(dir: Option<&Path>, app_root: &Path, layout: &str) -> (Chec
             title: title.into(),
             ok: false,
             warn: false,
-            detail: "未找到".into(),
-            hint: Some(if layout == "full" {
-                "Full 完整包缺少 bin\\ffmpeg.exe 或 bin\\ffprobe.exe，请重新解压发行包或手动补放进 bin\\ 文件夹。".into()
-            } else {
-                "Lite 版需要 FFmpeg。下载 Windows 构建后，把 ffmpeg.exe 和 ffprobe.exe 放进本程序目录的 bin\\ 文件夹，\
-                 或加入系统 PATH；也可以直接改用 Full 完整包。"
-                    .into()
-            }),
-            link: Some("https://www.gyan.dev/ffmpeg/builds/".into()),
+            detail: format!("缺少随包 bin\\{name}.exe"),
+            hint: Some(
+                "完整版已自带 FFmpeg 与 FFprobe，无需单独安装。请重新解压完整压缩包，确保 bin\\ 目录与程序在同一文件夹内。"
+                    .into(),
+            ),
+            link: None,
         },
     };
     (make("ffmpeg", "FFmpeg"), make("ffprobe", "FFprobe"))
@@ -330,6 +389,12 @@ fn check_media_tools(dir: Option<&Path>, app_root: &Path, layout: &str) -> (Chec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("blc-preflight-{tag}-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn risky_directory_detects_onedrive_and_program_files() {
@@ -341,24 +406,69 @@ mod tests {
 
     #[test]
     fn report_is_not_ready_when_launcher_is_missing() {
-        let dir = std::env::temp_dir().join(format!("blc-preflight-test-{}-{}", std::process::id(), now_ms()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("missing");
         let report = run(None, &dir);
         assert!(!report.ready);
+        assert_eq!(report.layout, "incomplete");
         assert!(report.fresh_install);
+        assert!(!report.wheels.ok);
         assert!(report.directory.ok);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
+    fn report_is_ready_when_complete_bundle_is_present() {
+        let dir = temp_dir("complete");
+        let launcher = dir.join("BiliLiveCut-Portable.exe");
+        std::fs::write(&launcher, b"").unwrap();
+        std::fs::create_dir_all(dir.join("portable-python")).unwrap();
+        std::fs::write(dir.join("portable-python").join("python.exe"), b"").unwrap();
+        std::fs::create_dir_all(dir.join("vendor").join("wheels")).unwrap();
+        std::fs::write(dir.join("vendor").join("wheels").join("demo-1.0-py3-none-any.whl"), b"").unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin").join("ffmpeg.exe"), b"").unwrap();
+        std::fs::write(dir.join("bin").join("ffprobe.exe"), b"").unwrap();
+
+        let report = run(Some(&launcher), &dir);
+        assert_eq!(report.layout, "full");
+        assert!(report.python.ok && !report.python.warn);
+        assert!(report.wheels.ok && !report.wheels.warn);
+        assert!(report.ffmpeg.ok);
+        assert!(report.ffprobe.ok);
+        assert!(report.directory.ok);
+        // 磁盘空间受宿主机影响，只验证除磁盘外其余项已就绪（或空间充足时整体 ready）
+        if report.disk.ok {
+            assert!(report.ready);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_wheels_blocks_fresh_install_even_with_bundled_python() {
+        let dir = temp_dir("no-wheels");
+        let launcher = dir.join("BiliLiveCut-Portable.exe");
+        std::fs::write(&launcher, b"").unwrap();
+        std::fs::create_dir_all(dir.join("portable-python")).unwrap();
+        std::fs::write(dir.join("portable-python").join("python.exe"), b"").unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin").join("ffmpeg.exe"), b"").unwrap();
+        std::fs::write(dir.join("bin").join("ffprobe.exe"), b"").unwrap();
+
+        let report = run(Some(&launcher), &dir);
+        assert_eq!(report.layout, "incomplete");
+        assert!(!report.wheels.ok);
+        assert!(!report.ready);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn find_media_tool_honors_dotenv_path() {
-        let dir = std::env::temp_dir().join(format!("blc-preflight-env-{}-{}", std::process::id(), now_ms()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = temp_dir("env");
         let fake = dir.join("custom-ffmpeg.exe");
         std::fs::write(&fake, b"").unwrap();
         std::fs::write(dir.join(".env"), format!("FFMPEG_PATH=\"{}\"\n", fake.display())).unwrap();
         let found = find_media_tool(Some(&dir), &dir, "ffmpeg").unwrap();
-        assert_eq!(found.as_deref(), Some(fake.as_path()));
+        assert_eq!(found.map(|(p, _)| p), Some(fake));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

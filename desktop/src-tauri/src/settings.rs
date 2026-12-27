@@ -112,18 +112,39 @@ pub fn write_web_port(app_root: &Path, port: u16) -> Result<(), String> {
     write_file_atomic(&path, &body, "端口配置")
 }
 
-/// 判断启动器所在目录是完整的 Full（同时具备随包 Python 与本地 wheelhouse）还是 Lite 布局。
+/// 统计启动器目录 `vendor/wheels/` 内的离线 `.whl` 依赖包数量。
+pub fn count_wheels(dir: &Path) -> usize {
+    let wheels_dir = dir.join("vendor").join("wheels");
+    let Ok(entries) = std::fs::read_dir(wheels_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("whl"))
+        })
+        .count()
+}
+
+/// 判断启动器所在目录是否包含完整版所需的全部随包组件（Python、离线依赖包、FFmpeg/FFprobe）。
 pub fn detect_layout(launcher_dir: &Path) -> &'static str {
     let has_python = launcher_dir.join("portable-python").join("python.exe").is_file();
-    let has_wheels = launcher_dir.join("vendor").join("wheels").is_dir();
-    if has_python && has_wheels {
+    let has_wheels = count_wheels(launcher_dir) > 0;
+    let has_ffmpeg = launcher_dir.join("bin").join("ffmpeg.exe").is_file();
+    let has_ffprobe = launcher_dir.join("bin").join("ffprobe.exe").is_file();
+    if has_python && has_wheels && has_ffmpeg && has_ffprobe {
         "full"
     } else {
-        "lite"
+        "incomplete"
     }
 }
 
-/// 按优先级定位上游启动器：显式设置 → 环境变量 → GUI 同目录的 ``BiliLiveCut-Portable*.exe``。
+/// 按优先级定位上游启动器：显式设置 → 环境变量 → GUI 同目录的 ``BiliLiveCut-Portable.exe``（兼容其它 Portable 命名）。
 pub fn locate_launcher(settings_launcher: Option<&str>, gui_dir: &Path) -> Option<PathBuf> {
     if let Some(configured) = settings_launcher.filter(|s| !s.trim().is_empty()) {
         let path = PathBuf::from(configured);
@@ -151,13 +172,7 @@ pub fn locate_launcher(settings_launcher: Option<&str>, gui_dir: &Path) -> Optio
         .collect();
     candidates.sort_by_key(|path| {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
-        let rank = if name == "bililivecut-portable.exe" {
-            0
-        } else if name.contains("lite") {
-            1
-        } else {
-            2
-        };
+        let rank = if name == "bililivecut-portable.exe" { 0 } else { 1 };
         (rank, name)
     });
     candidates.into_iter().next()
@@ -212,14 +227,31 @@ mod tests {
     }
 
     #[test]
-    fn detect_layout_requires_both_python_and_wheels() {
+    fn settings_ignores_legacy_pip_index_field() {
+        let dir = temp_dir("legacy");
+        let path = dir.join("config").join("gui-settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"auto_start": false, "pip_index": "aliyun"}"#).unwrap();
+        let loaded = read_settings(&path);
+        assert!(!loaded.auto_start);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_layout_requires_complete_bundle_components() {
         let dir = temp_dir("layout");
-        assert_eq!(detect_layout(&dir), "lite");
+        assert_eq!(detect_layout(&dir), "incomplete");
         std::fs::create_dir_all(dir.join("vendor").join("wheels")).unwrap();
-        assert_eq!(detect_layout(&dir), "lite");
+        assert_eq!(detect_layout(&dir), "incomplete");
+        std::fs::write(dir.join("vendor").join("wheels").join("demo-1.0-py3-none-any.whl"), b"").unwrap();
         std::fs::create_dir_all(dir.join("portable-python")).unwrap();
         std::fs::write(dir.join("portable-python").join("python.exe"), b"").unwrap();
+        assert_eq!(detect_layout(&dir), "incomplete");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin").join("ffmpeg.exe"), b"").unwrap();
+        std::fs::write(dir.join("bin").join("ffprobe.exe"), b"").unwrap();
         assert_eq!(detect_layout(&dir), "full");
+        assert_eq!(count_wheels(&dir), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

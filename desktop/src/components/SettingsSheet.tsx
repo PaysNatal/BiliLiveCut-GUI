@@ -5,7 +5,7 @@ import { FolderOpen, Save, X } from "lucide-react";
 
 import { api } from "../lib/ipc";
 import { useStore } from "../lib/store";
-import type { CloseBehavior, PipIndex, Settings } from "../types";
+import type { CloseBehavior, Settings } from "../types";
 import { Button, Field, SectionTitle, Select, Toggle, cn } from "./ui";
 
 const HF_MIRROR_URL = "https://hf-mirror.com";
@@ -173,19 +173,12 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             className="h-10 w-28 rounded-[10px] border border-line bg-surface-2 px-3 text-sm text-fg outline-none focus:border-accent"
           />
         </Field>
-        <Field label="依赖下载源" hint="托管环境里 pip 拉取依赖时使用的镜像">
-          <Select value={draft.pip_index} onChange={(e) => patch({ pip_index: e.target.value as PipIndex })} className="w-48">
-            <option value="aliyun">阿里云镜像（推荐）</option>
-            <option value="tuna">清华镜像</option>
-            <option value="official">官方 PyPI</option>
-          </Select>
-        </Field>
       </div>
 
       <SectionTitle>语音模型与网络</SectionTitle>
       <div className="divide-y divide-line/60">
         <div className="py-3.5">
-          <Field label="模型下载镜像" hint="通过 HF_ENDPOINT 传给启动器；大陆网络下载卡顿时推荐开启">
+          <Field label="模型下载镜像" hint="通过 HF_ENDPOINT 传给启动器；下载 Hugging Face 模型（如 Qwen3-ASR）卡顿时推荐开启">
             <Select value={hfPreset} onChange={(e) => onHfPresetChange(e.target.value as HfPreset)} className="w-48">
               <option value="default">官方源（默认）</option>
               <option value="hf_mirror">HF-Mirror 镜像</option>
@@ -226,7 +219,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
             })}
           </div>
         </div>
-        <Field label="离线模式" hint="禁止联网下载依赖与模型，只使用本地已有的内容">
+        <Field label="离线模式" hint="禁止联网下载语音模型或 CUDA 依赖，只使用随包内容与本地模型包">
           <Toggle checked={draft.offline} onChange={(v) => patch({ offline: v })} label="离线模式" />
         </Field>
         <div className="py-3.5">
@@ -271,7 +264,7 @@ export function SettingsSheet({ onClose }: { onClose: () => void }) {
       <SectionTitle>启动器</SectionTitle>
       <div className="flex items-center justify-between gap-4 py-2">
         <p className="min-w-0 truncate font-mono text-xs text-dim" title={draft.launcher_path ?? ""}>
-          {draft.launcher_path ?? "自动查找（GUI 同目录）"}
+          {draft.launcher_path ?? "自动查找（同目录 BiliLiveCut-Portable.exe）"}
         </p>
         <Button size="sm" onClick={() => void onPickLauncher()}>
           <FolderOpen className="size-4" />

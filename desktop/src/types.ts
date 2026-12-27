@@ -2,9 +2,8 @@
 
 export type Phase = "idle" | "installing" | "running" | "stopping" | "failed";
 export type StepStatus = "pending" | "active" | "done" | "failed" | "cancelled";
-export type PipIndex = "aliyun" | "tuna" | "official";
 export type CloseBehavior = "stop" | "tray";
-export type Layout = "lite" | "full";
+export type Layout = "full" | "incomplete";
 
 export interface StepState {
   index: number;
@@ -44,7 +43,7 @@ export interface Snapshot {
   launcher: string | null;
   app_root: string | null;
   layout: Layout;
-  /** 本次启动前 .venv 不存在：首次部署需要大量下载。 */
+  /** 本次启动前 .venv 不存在：首次部署将离线安装依赖并准备语音模型。 */
   fresh_install: boolean;
 }
 
@@ -62,7 +61,6 @@ export interface Settings {
   offline: boolean;
   fallback_online: boolean;
   engine_pack: string | null;
-  pip_index: PipIndex;
   hf_endpoint: string | null;
   close_behavior: CloseBehavior;
 }
@@ -81,6 +79,7 @@ export interface PreflightReport {
   launcher: string | null;
   layout: Layout;
   python: CheckItem;
+  wheels: CheckItem;
   ffmpeg: CheckItem;
   ffprobe: CheckItem;
   disk: CheckItem;

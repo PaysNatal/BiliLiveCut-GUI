@@ -1,4 +1,4 @@
-# BiliLiveCut-GUI 桌面版持续验证（宿主协议测试 + 前端类型/构建 + Windows Rust 单元测试）
+# BiliLiveCut-GUI 桌面版持续验证（宿主协议测试 + 前端类型/构建 + Windows Rust 单元测试 + 可选完整包构建）
 
 name: Desktop GUI
 
@@ -16,6 +16,12 @@ on:
       - "packaging/portable/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
+    inputs:
+      build_bundle:
+        description: "同步构建完整的 Windows 桌面版压缩包（含 Python、离线依赖与 FFmpeg）"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -60,6 +66,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Validate build.ps1 syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path "desktop/scripts/build.ps1").Path,
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          Write-Host "build.ps1 syntax OK"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -83,3 +105,48 @@ jobs:
 
       - name: Run Tauri Rust unit tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked
+
+  build-full-bundle:
+    name: "Build complete Windows GUI bundle"
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_bundle }}
+    needs: [host-link-tests, desktop-windows]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.10"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install uv
+        run: python -m pip install --upgrade pip uv
+
+      - name: Use official crates.io in GitHub Actions
+        shell: pwsh
+        run: |
+          if (Test-Path desktop/src-tauri/.cargo/config.toml) {
+            Remove-Item desktop/src-tauri/.cargo/config.toml -Force
+          }
+
+      - name: Build complete BiliLiveCut-GUI bundle
+        shell: pwsh
+        run: pwsh desktop/scripts/build.ps1 -OfficialNetwork -Zip
+
+      - name: Upload complete Windows GUI bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BiliLiveCut-GUI-x64
+          path: |
+            desktop/release/BiliLiveCut-GUI-x64.zip
+            desktop/release/SHA256SUMS.txt
+          retention-days: 7

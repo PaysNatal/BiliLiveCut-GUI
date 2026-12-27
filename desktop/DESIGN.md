@@ -20,12 +20,13 @@ frontend/ & app/（上游业务，增量共建优先提 PR）
 | 模块 | 做法 | 状态 |
 | --- | --- | --- |
 | 启动器托管与宿主协议 | `BLC_PROGRESS=1` 接管六步进度、结构化模型下载进度与 `stdin` 优雅停止；按 `.env` 关闭超时计算运行期宽限 | 已完成 |
-| 环境与网络配置 | 预检 Python / FFmpeg / 磁盘 / 目录可写与 OneDrive 路径；提供 `PIP` 与 `HF_ENDPOINT` 镜像、工具箱维护与中途取消 | 已完成 |
+| 环境与网络配置 | 自检完整包组件（随包 Python / 离线依赖 `vendor/wheels` / 随包 FFmpeg / 磁盘 / 目录权限与 OneDrive 路径）；提供 `HF_ENDPOINT` 模型镜像、工具箱维护与中途取消 | 已完成 |
+| 完整包一键构建 | `build.ps1` 与 CI 手动工作流统一产出完整桌面包（内置 Python 3.12、哈希锁定离线 wheels、FFmpeg/FFprobe 与可选 Engine Pack），不提供 Lite 版 | 已完成 |
 | 内嵌控制台外链、下载与完整兜底 | `on_new_window` 将外链转交系统浏览器、`on_download` 不覆盖落盘并记录日志；工具箱提供 `plugins` 目录、编辑 `.env` 与自动注入 `.venv` + Runtime 的受管终端 | 已完成 |
 | 系统通知 | Rust 侧订阅本机 `/api/events` SSE，在开播开录、新候选待审、渲染完成、投稿需核对时发系统通知，点击跳转对应页面 | 待开发 |
 | 原生文件拖放 | 监听桌面窗口文件拖放，接收本地录播视频与 XML/ASS 弹幕并直接交给上游录播导入流程 | 待开发 |
 | 外部剪辑衔接 | 一键打开切片/原片/Shotcut 导出目录；提供将 `NarrativeDraft` + 词级 SRT 转为剪映 PC 草稿（`draft_content.json`）的本地导出工具 | 待开发 |
-| 安装与升级 | 打包 Windows 安装程序（含 WebView2 检测），支持替换新版上游 Lite 启动器平滑升级 | 待开发 |
+| 安装与升级 | 打包 Windows 安装程序（含 WebView2 检测），支持替换新版上游完整运行时包平滑升级 | 待开发 |
 
 ## 二、审片与叙事交互增强（贴合上游组件）
 

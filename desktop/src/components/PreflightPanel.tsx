@@ -41,7 +41,7 @@ function Row({ item }: { item: CheckItem }) {
 
 export function PreflightPanel({ report, onRefresh }: { report: PreflightReport | null; onRefresh: () => void }) {
   const pickLauncher = useStore((s) => s.pickLauncher);
-  const items = report ? [report.python, report.ffmpeg, report.ffprobe, report.disk, report.directory] : [];
+  const items = report ? [report.python, report.wheels, report.ffmpeg, report.ffprobe, report.disk, report.directory] : [];
   const failedCount = items.filter((item) => !item.ok).length + (report && !report.launcher ? 1 : 0);
 
   return (
@@ -50,8 +50,13 @@ export function PreflightPanel({ report, onRefresh }: { report: PreflightReport 
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold">环境检查</h2>
           {report && (
-            <span className="rounded-full bg-surface-3 px-2 py-0.5 text-[11px] text-dim">
-              {report.layout === "full" ? "Full 完整包" : "Lite 轻量版"}
+            <span
+              className={cn(
+                "rounded-full px-2 py-0.5 text-[11px]",
+                report.layout === "full" ? "bg-ok/15 text-ok" : "bg-warn/15 text-warn",
+              )}
+            >
+              {report.layout === "full" ? "完整包组件齐全" : "运行包不完整"}
             </span>
           )}
         </div>
@@ -70,7 +75,7 @@ export function PreflightPanel({ report, onRefresh }: { report: PreflightReport 
             </p>
           ) : (
             <div className="mb-2 flex items-center justify-between gap-3 rounded-lg border border-danger/25 bg-danger/5 px-3 py-2 text-xs text-danger">
-              <span>未在同目录找到 BiliLiveCut-Portable-*.exe 启动器。</span>
+              <span>未在同目录找到 BiliLiveCut-Portable.exe 启动器，请确认完整压缩包已全部解压。</span>
               <Button size="sm" variant="secondary" className="h-7 shrink-0" onClick={() => void pickLauncher()}>
                 <FolderOpen className="size-3.5" />
                 手动指定

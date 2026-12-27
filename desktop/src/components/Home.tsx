@@ -92,16 +92,22 @@ function DownloadProgress({ progress, startedAt }: { progress: ProgressInfo | nu
 /** 把启动器的技术性报错翻译成新手能照做的提示。 */
 function hintsFor(message: string): { title: string; advice: string[] } {
   const m = message.toLowerCase();
-  if (/python 3\.11|python 3\.12|not found.*python|compatible python/.test(m) || message.includes("Python 3.11/3.12")) {
+  if (/python 3\.11|python 3\.12|not found.*python|compatible python|portable-python/.test(m) || message.includes("Python 3.11/3.12")) {
     return {
-      title: "缺少受支持的 Python",
-      advice: ["Lite 版需要 Python 3.11 或 3.12。安装时勾选 “Add python.exe to PATH”。", "不想装 Python 的话，改用 Full 完整包，它自带 Python 与 FFmpeg。"],
+      title: "随包 Python 缺失或损坏",
+      advice: [
+        "完整版已自带 Python 3.12（portable-python\\），无需自行安装系统 Python。",
+        "请重新解压完整压缩包，并保持整个 BiliLiveCut-GUI 文件夹完整，不要单独移动 exe。",
+      ],
     };
   }
   if (/ffmpeg|ffprobe|媒体工具/.test(m) || message.includes("媒体工具")) {
     return {
-      title: "缺少 FFmpeg",
-      advice: ["把 ffmpeg.exe 和 ffprobe.exe 放进程序目录的 bin 文件夹。", "或者改用自带 FFmpeg 的 Full 完整包。"],
+      title: "随包 FFmpeg 缺失",
+      advice: [
+        "完整版已自带 FFmpeg 与 FFprobe（bin\\），无需单独安装。",
+        "请重新解压完整压缩包，确保 bin\\ 目录与程序在同一文件夹内。",
+      ],
     };
   }
   if (/已有 launcher|already running/.test(m)) {
@@ -112,15 +118,18 @@ function hintsFor(message: string): { title: string; advice: string[] } {
   }
   if (/huggingface|hf_endpoint|modelscope|timeout|connection|ssl|proxy|network/.test(m)) {
     return {
-      title: "模型或依赖下载网络异常",
+      title: "语音模型下载网络异常",
       advice: [
-        "大陆网络建议在“设置 → 语音模型与网络”中开启 HF-Mirror 国内镜像，或在“启动”里确认 pip 镜像为阿里云。",
-        "也可以先准备好本地 Engine Pack 模型包，开启离线模式免联网部署。",
+        "大陆网络下载可选 Hugging Face 模型（如 Qwen3-ASR）卡顿时，可在“设置 → 语音模型与网络”中开启 HF-Mirror 国内镜像。",
+        "也可以准备好本地 Engine Pack 模型包，在“设置”里开启离线模式免联网部署。",
       ],
     };
   }
   if (/hash|sha|wheelhouse|lock|bootstrap/.test(m)) {
-    return { title: "依赖文件校验失败", advice: ["通常是下载不完整或文件被改动。重新解压发行包，或检查网络后重试。"] };
+    return {
+      title: "离线依赖文件校验失败",
+      advice: ["完整包的 vendor\\wheels 离线依赖可能缺失或被改动，请重新解压完整压缩包后重试。"],
+    };
   }
   if (/disk|磁盘|space|no space/.test(m)) {
     return { title: "磁盘空间不足", advice: ["依赖与模型需要数 GB 空间。清理磁盘或把整个程序目录移到空间更大的盘。"] };
@@ -197,7 +206,7 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
         <p className="mt-1 text-sm text-dim">
           {snapshot.note ??
             (snapshot.fresh_install
-              ? "首次部署需要下载约 500 MB 依赖和语音模型，通常 10–30 分钟，取决于网速。放着不管就好，完成后会自动打开控制台。"
+              ? "首次部署将从随包离线依赖创建运行环境，并准备默认语音模型（Fun-ASR-Nano）。放着不管就好，完成后会自动打开控制台。"
               : "正在核对已安装的组件，通常不到一分钟。")}
         </p>
         {stopping ? (
@@ -220,7 +229,7 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
   const meta = phaseMeta(snapshot);
   const stoppedBefore = snapshot.last_exit !== null;
   const missingLauncher = !snapshot.launcher;
-  const liteBlocked = preflight && !preflight.ready;
+  const preflightBlocked = preflight && !preflight.ready;
   return (
     <div className="animate-rise">
       <p className="text-xs font-medium tracking-[0.18em] text-accent">BILILIVECUT · 桌面版</p>
@@ -239,11 +248,11 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
         {snapshot.phase === "running"
           ? "控制台正在运行。关闭窗口会同时停止录制；需要后台运行时请在“设置”里改为最小化到托盘。"
           : missingLauncher
-            ? "请把 BiliLiveCut-Portable-Lite-*.exe 放在本程序同一文件夹内，或直接手动指认启动器位置。"
-            : snapshot.layout === "full"
-              ? "完整包环境已就绪。点击启动，控制台会直接在这个窗口里打开。"
+            ? "请确认已将完整压缩包全部解压到同一文件夹（含 BiliLiveCut-Portable.exe、portable-python、vendor、bin），或手动指认启动器位置。"
+            : snapshot.layout !== "full"
+              ? "检测到运行包目录不完整（见下方检查项），请先重新解压完整压缩包，不要只移动单个 exe。"
               : snapshot.fresh_install
-                ? "首次运行需要联网下载依赖与语音模型（约 500 MB）。如需配置下载镜像、离线模型包或端口，可先点右上角“设置”。"
+                ? "随包 Python、离线依赖与 FFmpeg 已就绪。首次启动会在本地完成环境部署并准备语音模型；如需指定离线模型包、下载镜像或端口，可先点右上角“设置”。"
                 : "点击启动即可，控制台会直接在这个窗口里打开。"}
       </p>
       <div className="mt-6 flex flex-wrap items-center gap-2.5">
@@ -275,7 +284,7 @@ function Hero({ snapshot, onStart, onStop, onRepair }: { snapshot: Snapshot; onS
           </>
         )}
       </div>
-      {liteBlocked && !missingLauncher && snapshot.phase === "idle" && (
+      {preflightBlocked && !missingLauncher && snapshot.phase === "idle" && (
         <p className="mt-4 inline-flex items-center gap-2 rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">
           <TriangleAlert className="size-3.5" />
           环境检查有未通过项（见下方）。仍然可以尝试启动，启动器会给出更具体的诊断。

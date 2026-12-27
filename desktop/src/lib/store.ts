@@ -56,7 +56,7 @@ const idleSnapshot: Snapshot = {
   note: null,
   launcher: null,
   app_root: null,
-  layout: "lite",
+  layout: "full",
   fresh_install: false,
 };
 

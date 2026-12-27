@@ -84,7 +84,7 @@ pub struct Snapshot {
     pub launcher: Option<String>,
     pub app_root: Option<String>,
     pub layout: String,
-    /// 本次启动前 .venv 不存在：首次部署需要大量下载。
+    /// 本次启动前 .venv 不存在：首次启动会离线安装依赖并准备语音模型。
     pub fresh_install: bool,
 }
 
@@ -104,7 +104,7 @@ impl Snapshot {
             note: None,
             launcher: None,
             app_root: None,
-            layout: "lite".into(),
+            layout: "full".into(),
             fresh_install: false,
         }
     }
@@ -178,8 +178,6 @@ pub struct Settings {
     pub fallback_online: bool,
     /// 显式指定的 Engine Pack ZIP。
     pub engine_pack: Option<String>,
-    /// 托管 venv 的 pip 镜像：``aliyun`` / ``tuna`` / ``official``。
-    pub pip_index: String,
     /// Hugging Face 模型下载镜像（注入为启动器环境变量 ``HF_ENDPOINT``），为空表示默认官方源。
     pub hf_endpoint: Option<String>,
     /// 关闭窗口时的行为：``stop`` 停止服务 / ``tray`` 最小化到托盘。
@@ -195,7 +193,6 @@ impl Default for Settings {
             offline: false,
             fallback_online: false,
             engine_pack: None,
-            pip_index: "aliyun".into(),
             hf_endpoint: None,
             close_behavior: "stop".into(),
         }
@@ -203,14 +200,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn pip_index_url(&self) -> Option<&'static str> {
-        match self.pip_index.as_str() {
-            "aliyun" => Some("https://mirrors.aliyun.com/pypi/simple/"),
-            "tuna" => Some("https://pypi.tuna.tsinghua.edu.cn/simple"),
-            _ => None,
-        }
-    }
-
     /// 返回规范化后的 Hugging Face 镜像地址（仅允许 http/https，去除末尾斜杠）。
     pub fn normalized_hf_endpoint(&self) -> Option<String> {
         let raw = self.hf_endpoint.as_deref()?.trim().trim_end_matches('/');

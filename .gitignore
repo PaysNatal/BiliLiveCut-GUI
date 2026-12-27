@@ -108,3 +108,8 @@ node_modules/
 /docs/.vuepress/.cache/
 /docs/.vuepress/.temp/
 /docs/.vuepress/dist/
+
+# Portable Full 构建输入缓存（由 desktop/scripts/build.ps1 或本地构建生成）
+/portable-python/
+/vendor/
+/bin/

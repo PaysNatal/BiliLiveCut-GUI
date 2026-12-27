@@ -1,27 +1,33 @@
-BiliLiveCut 桌面版（Windows x64）
-================================
+BiliLiveCut 桌面版（Windows x64 完整版）
+========================================
 
-把整个文件夹放在一个可写的目录（推荐 D:\BiliLiveCut，不要放在 C:\Program Files 或 OneDrive 里），
-然后双击 BiliLiveCut-GUI.exe。
+开箱即用：本文件夹已内置 Python 3.12、全部离线运行依赖与 FFmpeg/FFprobe，
+无需在电脑上单独安装 Python 或 FFmpeg。
 
-文件夹里两个文件要放在一起，不要单独移动：
-  BiliLiveCut-GUI.exe                 桌面外壳（本程序）
-  BiliLiveCut-Portable-Lite-*.exe     启动器，外壳会自动找到它
+把整个 BiliLiveCut-GUI 文件夹解压到可写目录（推荐 D:\BiliLiveCut，不要放在
+C:\Program Files 或 OneDrive 里），然后双击 BiliLiveCut-GUI.exe。
+
+以下文件与目录必须保持在同一文件夹内，不要单独移动 exe：
+  BiliLiveCut-GUI.exe          桌面外壳（双击打开）
+  BiliLiveCut-Portable.exe     上游启动器（由外壳自动托管）
+  portable-python\             随包 Python 3.12 运行时
+  vendor\wheels\               离线 Python 运行依赖包
+  bin\                         随包 FFmpeg 与 FFprobe
 
 第一次启动会发生什么
 --------------------
-1. 外壳先检查这台电脑有没有 Python 3.11/3.12 和 FFmpeg（Lite 版需要）。
-   缺什么会直接告诉你怎么补，而不是弹一个黑窗口报错。
-2. 点“启动”后自动完成 6 步部署。首次需要联网下载约 500 MB 依赖和语音模型，
-   通常 10–30 分钟，取决于网速。放着不管就好。
-3. 部署完成后，Web 控制台会直接出现在同一个窗口里，不需要开浏览器。
+1. 外壳先检查完整包文件、磁盘空间和目录权限，确认没有漏解压或权限问题。
+2. 点“开始部署并启动”后自动完成 6 步部署：
+   - 依赖安装完全使用随包 vendor\wheels 离线完成（约 1–2 分钟）；
+   - 语音模型（默认 Fun-ASR-Nano）首次会自动联网准备，或在“设置”里指定本地 Engine Pack 离线导入。
+3. 部署完成后，Web 控制台会直接出现在同一个窗口里，不需要额外打开浏览器。
 
 日常使用
 --------
   启动 / 停止      标题栏右侧的按钮，或主页的大按钮
-  看进度          主页的时间轴会显示当前在第几步；下方日志可以展开看细节
-  设置            标题栏“设置”：端口、额外模型、离线模式、下载源、关闭行为
-  工具箱          标题栏“工具箱”：系统诊断、校验模型、修复、GPU 运行时、打开目录
+  看进度          主页时间轴显示当前步骤，模型下载显示实时进度条；下方日志可展开查看
+  设置            标题栏“设置”：端口、模型下载镜像（HF_ENDPOINT）、额外模型、离线模式、关闭行为
+  工具箱          标题栏“工具箱”：系统诊断、校验模型、修复、GPU 运行时、打开目录、编辑 .env、受管终端
   托盘            最小化到托盘后服务继续录制；右键托盘图标可停止或退出
 
 关闭窗口 = 停止服务（会先等录制收尾）。如果想关窗口但继续录制，
@@ -29,12 +35,10 @@ BiliLiveCut 桌面版（Windows x64）
 
 常见问题
 --------
-  提示找不到启动器        确认 BiliLiveCut-Portable-Lite-*.exe 和 BiliLiveCut-GUI.exe 在同一目录，
-                          或在“设置 → 启动器”里手动指定。
-  卡在“准备 Python 环境”  Lite 版要求电脑有 Python 3.11 或 3.12。安装时勾选
-                          “Add python.exe to PATH”，或在“工具箱 → 系统诊断”里看具体缺什么。
-  提示缺少 FFmpeg         把 ffmpeg.exe 和 ffprobe.exe 放进本目录的 bin\ 文件夹。
-  想完全离线              准备好 Engine Pack 模型包后，在“设置”里开启离线模式并指定模型包。
+  提示运行包不完整        确认已解压整个压缩包，不要只把 BiliLiveCut-GUI.exe 拖到桌面。
+  启动后提示缺少 WebView2 Windows 11 已自带；极少数精简版 Windows 10 需安装 Microsoft Edge WebView2 运行时。
+  下载可选模型很慢        在“设置 → 语音模型与网络”里开启 HF-Mirror 国内镜像。
+  想首次启动完全免联网    将 BiliLiveCut-EnginePack-*.zip 放在本文件夹内，并在“设置”中开启离线模式。
   想用 NVIDIA 显卡加速   先启动一次完成基础部署，再在“工具箱”里安装 CUDA 运行时。
 
 基于开源项目 BiliLiveCut（MIT License） https://github.com/StarGazerQQD/BiliLiveCut

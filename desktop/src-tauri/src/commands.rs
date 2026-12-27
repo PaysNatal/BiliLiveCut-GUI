@@ -36,9 +36,6 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, String
 #[tauri::command]
 pub async fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> Result<Settings, String> {
     settings.with_models.retain(|m| matches!(m.as_str(), "qwen3_asr" | "sensevoice"));
-    if !matches!(settings.pip_index.as_str(), "aliyun" | "tuna" | "official") {
-        settings.pip_index = "aliyun".into();
-    }
     if !matches!(settings.close_behavior.as_str(), "stop" | "tray") {
         settings.close_behavior = "stop".into();
     }
@@ -94,7 +91,7 @@ pub async fn pick_launcher(app: AppHandle, state: State<'_, AppState>) -> Result
         .dialog()
         .file()
         .add_filter("BiliLiveCut 启动器", &["exe"])
-        .set_title("选择 BiliLiveCut-Portable-Lite-*.exe")
+        .set_title("选择 BiliLiveCut-Portable.exe")
         .blocking_pick_file();
     let Some(file) = picked else {
         return Ok(None);

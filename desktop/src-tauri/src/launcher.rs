@@ -76,14 +76,7 @@ pub fn build_args(settings: &Settings, repair: bool) -> Vec<String> {
 }
 
 fn network_env(settings: &Settings) -> Vec<(String, String)> {
-    let mut envs = match settings.pip_index_url() {
-        Some("https://mirrors.aliyun.com/pypi/simple/") => vec![
-            ("PIP_INDEX_URL".into(), "https://mirrors.aliyun.com/pypi/simple/".into()),
-            ("PIP_TRUSTED_HOST".into(), "mirrors.aliyun.com".into()),
-        ],
-        Some(url) => vec![("PIP_INDEX_URL".into(), url.into())],
-        None => Vec::new(),
-    };
+    let mut envs = Vec::new();
     if let Some(hf) = settings.normalized_hf_endpoint() {
         envs.push(("HF_ENDPOINT".into(), hf));
     }
@@ -126,7 +119,7 @@ pub fn start(app: &AppHandle, repair: bool) -> Result<(), String> {
             .clone()
             .map(PathBuf::from)
             .filter(|p| p.is_file())
-            .ok_or_else(|| "找不到启动器（BiliLiveCut-Portable-Lite-*.exe）".to_string())?;
+            .ok_or_else(|| "找不到启动器（BiliLiveCut-Portable.exe），请确认完整包已全部解压到同一目录".to_string())?;
         (
             launcher,
             build_args(&inner.settings, repair),
@@ -251,7 +244,7 @@ pub(crate) fn parse_fallback_step(line: &str) -> Option<usize> {
     index.parse::<usize>().ok().filter(|n| (1..=STEP_LABELS.len()).contains(n))
 }
 
-/// 兼容未打补丁的官方 Lite exe：从人类可读的进度行推断阶段。
+/// 兼容未打补丁的上游 Portable 启动器：从人类可读的进度行推断阶段。
 fn fallback_parse(app: &AppHandle, line: &str) {
     if let Some(index) = parse_fallback_step(line) {
         set_step(app, index, "start", None);
