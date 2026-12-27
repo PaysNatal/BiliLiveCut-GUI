@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+/* 剪映式的深色工作台配色：低饱和背景、青绿主色、紫色点缀。 */
+@theme {
+  --color-bg: #101014;
+  --color-surface: #17171d;
+  --color-surface-2: #1e1e26;
+  --color-surface-3: #262630;
+  --color-line: #2b2b36;
+  --color-line-strong: #3b3b49;
+  --color-fg: #ededf2;
+  --color-dim: #9a9aa8;
+  --color-faint: #646472;
+  --color-accent: #22d3c5;
+  --color-accent-soft: #153f3d;
+  --color-accent-2: #7c6cff;
+  --color-ok: #3ddc97;
+  --color-warn: #ffb84d;
+  --color-danger: #ff5c7a;
+  --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace;
+  --radius-card: 14px;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+input,
+textarea,
+select {
+  user-select: text;
+  font: inherit;
+}
+
+/* 细而暗的滚动条，避免默认灰条破坏深色界面。 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #34343f transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #34343f;
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.text-gradient {
+  background: linear-gradient(92deg, var(--color-accent), var(--color-accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.glow-accent {
+  box-shadow: 0 0 0 1px rgb(34 211 197 / 0.35), 0 8px 28px -10px rgb(34 211 197 / 0.55);
+}
+
+/* 拖拽区域：整个标题栏可拖动窗口，按钮与输入框例外。 */
+[data-tauri-drag-region] {
+  app-region: drag;
+}
+[data-tauri-drag-region] button,
+[data-tauri-drag-region] a,
+[data-tauri-drag-region] input {
+  app-region: no-drag;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.animate-blink {
+  animation: blink 1.2s ease-in-out infinite;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-rise {
+  animation: rise 0.32s ease-out both;
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+.animate-slide-in {
+  animation: slide-in 0.26s ease-out both;
+}
+
+@keyframes indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+.progress-indeterminate {
+  position: relative;
+  overflow: hidden;
+}
+.progress-indeterminate::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--color-accent), transparent);
+  animation: indeterminate 1.4s ease-in-out infinite;
+}

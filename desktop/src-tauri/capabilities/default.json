@@ -1,0 +1,16 @@
+{
+  "identifier": "shell",
+  "description": "外壳 webview（label=main）：事件订阅、窗口拖拽与自定义标题栏控制。内嵌控制台 webview 不获得任何 IPC 权限。",
+  "webviews": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus"
+  ]
+}

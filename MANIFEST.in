@@ -54,3 +54,6 @@ prune frontend/dist
 prune frontend/test-results
 prune frontend/playwright-report
 include frontend/.prettierignore
+
+# 桌面外壳（Tauri）独立于 Python 发行包，只走自己的构建脚本。
+prune desktop

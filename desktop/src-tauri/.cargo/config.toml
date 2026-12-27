@@ -1,0 +1,7 @@
+# 国内网络：crates.io 走 Fastly，直连经常停滞；换用 rsproxy 镜像。
+# 只对本项目生效。海外网络可以删除这个文件。
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
