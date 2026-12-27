@@ -216,12 +216,60 @@ fn resolve_path(root: &Path, target: &str) -> PathBuf {
         "data" | "storage" => root.join("storage"),
         "clips" => root.join("storage").join("clips"),
         "raw" => root.join("storage").join("raw"),
+        "plugins" => root.join("storage").join("plugins"),
         "logs" => root.join("storage").join("logs"),
         "launcher_logs" => root.join("logs"),
         "models" => root.join("models"),
         "config" => root.join("config"),
         _ => root.to_path_buf(),
     }
+}
+
+/// 解析当前激活的 Portable Runtime 源码目录（与上游 `runtime/current.json` 契约一致）。
+fn active_runtime_source_dir(app_root: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(app_root.join("runtime").join("current.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let release_id = value.get("release_id")?.as_str()?.trim();
+    if release_id.is_empty() || release_id.contains(['/', '\\']) || release_id == "." || release_id == ".." {
+        return None;
+    }
+    let dir = app_root.join("runtime").join("releases").join(release_id);
+    dir.is_dir().then_some(dir)
+}
+
+/// 构造与上游 Portable 文档一致的受管终端环境变量（.venv + 当前 Runtime + bin）。
+pub(crate) fn managed_shell_env(app_root: &Path) -> Vec<(String, String)> {
+    let mut envs = vec![
+        ("BLC_PORTABLE".into(), "1".into()),
+        ("BLC_APP_ROOT".into(), app_root.to_string_lossy().into_owned()),
+    ];
+    if let Some(source_dir) = active_runtime_source_dir(app_root) {
+        let s = source_dir.to_string_lossy().into_owned();
+        envs.push(("BLC_SOURCE_DIR".into(), s.clone()));
+        envs.push(("PYTHONPATH".into(), s));
+    }
+    let venv_dir = app_root.join(".venv");
+    if venv_dir.is_dir() {
+        envs.push(("VIRTUAL_ENV".into(), venv_dir.to_string_lossy().into_owned()));
+    }
+    let mut prefix: Vec<PathBuf> = Vec::new();
+    let venv_scripts = venv_dir.join("Scripts");
+    if venv_scripts.is_dir() {
+        prefix.push(venv_scripts);
+    }
+    let bin_dir = app_root.join("bin");
+    if bin_dir.is_dir() {
+        prefix.push(bin_dir);
+    }
+    if !prefix.is_empty() {
+        if let Some(existing) = std::env::var_os("PATH") {
+            prefix.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(prefix) {
+            envs.push(("PATH".into(), joined.to_string_lossy().into_owned()));
+        }
+    }
+    envs
 }
 
 #[tauri::command]
@@ -235,6 +283,52 @@ pub async fn open_path(app: AppHandle, target: String) -> Result<(), String> {
     app.opener()
         .open_path(path.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| e.to_string())
+}
+
+/// 打开运行根目录的 `.env` 启动配置文件；文件未生成时不自动创建空文件以免跳过上游模板拷贝。
+#[tauri::command]
+pub async fn open_env_file(app: AppHandle) -> Result<(), String> {
+    let env_path = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        inner.app_root.join(".env")
+    };
+    if !env_path.is_file() {
+        return Err("尚未生成 .env 配置文件，请先启动一次完成初始化。".into());
+    }
+    app.opener()
+        .open_path(env_path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|e| format!("无法打开 .env：{e}"))
+}
+
+/// 打开已配置好受管 `.venv` 与当前 Runtime 环境的终端，用于执行全部 `blc` CLI 命令或安装插件依赖。
+#[tauri::command]
+pub async fn open_managed_shell(app: AppHandle) -> Result<(), String> {
+    let app_root = {
+        let state = app.state::<AppState>();
+        let inner = state.lock();
+        inner.app_root.clone()
+    };
+    let envs = managed_shell_env(&app_root);
+    let banner = "Write-Host 'BiliLiveCut 受管终端已就绪（.venv + 当前 Runtime）' -ForegroundColor Cyan; \
+                  Write-Host '示例: python -m app.cli --help  |  python -m pip install -r storage\\plugins\\<插件>\\requirements.txt'";
+
+    let spawned = if let Some(shell) = crate::util::which("pwsh").or_else(|| crate::util::which("powershell")) {
+        std::process::Command::new(shell)
+            .args(["-NoExit", "-Command", banner])
+            .current_dir(&app_root)
+            .envs(envs)
+            .spawn()
+    } else if let Some(cmd) = crate::util::which("cmd") {
+        std::process::Command::new(cmd)
+            .args(["/K", "echo BiliLiveCut 受管终端已就绪"])
+            .current_dir(&app_root)
+            .envs(envs)
+            .spawn()
+    } else {
+        return Err("未找到 PowerShell 或 cmd，无法打开受管终端".into());
+    };
+    spawned.map(|_| ()).map_err(|e| format!("无法启动受管终端：{e}"))
 }
 
 #[tauri::command]
@@ -296,5 +390,32 @@ pub fn begin_quit(app: &AppHandle) {
     }
     if !launcher_busy && !tool_busy {
         app.exit(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::now_ms;
+
+    #[test]
+    fn managed_shell_env_resolves_runtime_and_venv() {
+        let dir = std::env::temp_dir().join(format!("blc-shell-test-{}-{}", std::process::id(), now_ms()));
+        let release = dir.join("runtime").join("releases").join("rel-123");
+        std::fs::create_dir_all(&release).unwrap();
+        std::fs::create_dir_all(dir.join(".venv").join("Scripts")).unwrap();
+        std::fs::write(
+            dir.join("runtime").join("current.json"),
+            r#"{"release_id": "rel-123"}"#,
+        )
+        .unwrap();
+
+        let env_map: std::collections::HashMap<String, String> = managed_shell_env(&dir).into_iter().collect();
+        assert_eq!(env_map.get("BLC_PORTABLE").map(String::as_str), Some("1"));
+        assert_eq!(env_map.get("BLC_SOURCE_DIR"), Some(&release.to_string_lossy().into_owned()));
+        assert_eq!(env_map.get("PYTHONPATH"), Some(&release.to_string_lossy().into_owned()));
+        assert!(env_map.contains_key("VIRTUAL_ENV"));
+        assert_eq!(resolve_path(&dir, "plugins"), dir.join("storage").join("plugins"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

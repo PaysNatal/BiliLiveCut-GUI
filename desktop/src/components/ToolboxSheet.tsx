@@ -1,7 +1,7 @@
 // 工具箱：把 --doctor / --verify-* / --torch-runtime 这些命令行工具变成按钮，支持实时输出与中途取消。
 
 import { useEffect, useRef, type ReactNode } from "react";
-import { Bug, Cpu, Download, FolderOpen, Package, RotateCw, ScrollText, ShieldCheck, Square } from "lucide-react";
+import { Bug, Cpu, Download, FileCode, FolderOpen, Package, RotateCw, ScrollText, ShieldCheck, Square, Terminal } from "lucide-react";
 
 import { api } from "../lib/ipc";
 import { useStore } from "../lib/store";
@@ -23,6 +23,7 @@ const FOLDERS = [
   { id: "data", label: "数据（storage）" },
   { id: "clips", label: "成品切片" },
   { id: "raw", label: "原始录制" },
+  { id: "plugins", label: "插件目录" },
   { id: "logs", label: "服务日志" },
   { id: "launcher_logs", label: "启动器日志" },
   { id: "models", label: "语音模型" },
@@ -84,7 +85,7 @@ export function ToolboxSheet({ onClose, onRepair }: { onClose: () => void; onRep
       </div>
       {busy && <p className="mt-2 text-xs text-warn">服务运行中不能执行诊断或 Torch 切换，请先停止服务；“修复并重启”会自动先停止。</p>}
 
-      <h3 className="mt-6 mb-2 text-[11px] font-semibold tracking-[0.14em] text-faint">打开目录</h3>
+      <h3 className="mt-6 mb-2 text-[11px] font-semibold tracking-[0.14em] text-faint">打开目录与高级入口</h3>
       <div className="flex flex-wrap gap-2">
         {FOLDERS.map((folder) => (
           <Button key={folder.id} size="sm" onClick={() => void api.openPath(folder.id)}>
@@ -92,6 +93,36 @@ export function ToolboxSheet({ onClose, onRepair }: { onClose: () => void; onRep
             {folder.label}
           </Button>
         ))}
+        <Button
+          size="sm"
+          variant="secondary"
+          title="用系统编辑器打开 .env（可配置 STORAGE_ROOT、BILIUP_UPLOAD_CMD、代理等启动项）"
+          onClick={() =>
+            void api.openEnvFile().catch((error) =>
+              useStore.setState((s) => ({
+                toolOutput: [...s.toolOutput, { tool: "env", line: String(error), stream: "stderr", done: false, code: null }],
+              })),
+            )
+          }
+        >
+          <FileCode className="size-3.5" />
+          编辑 .env
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          title="打开已注入 .venv 与当前 Runtime 环境的终端，用于执行全部 blc CLI 命令或安装插件依赖"
+          onClick={() =>
+            void api.openManagedShell().catch((error) =>
+              useStore.setState((s) => ({
+                toolOutput: [...s.toolOutput, { tool: "shell", line: String(error), stream: "stderr", done: false, code: null }],
+              })),
+            )
+          }
+        >
+          <Terminal className="size-3.5" />
+          受管终端
+        </Button>
       </div>
 
       <div className="mt-6 mb-2 flex items-center justify-between gap-2">

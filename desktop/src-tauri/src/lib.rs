@@ -43,6 +43,8 @@ pub fn run() {
             commands::open_console_in_browser,
             commands::open_url,
             commands::open_path,
+            commands::open_env_file,
+            commands::open_managed_shell,
             commands::show_console,
             commands::hide_console,
             commands::reload_console,
