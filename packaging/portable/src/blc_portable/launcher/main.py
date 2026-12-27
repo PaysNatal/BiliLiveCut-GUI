@@ -23,8 +23,8 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Sequence
-from contextlib import ExitStack
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -32,6 +32,7 @@ from dotenv import dotenv_values
 
 from blc_portable.console import configure_console_encoding
 from blc_portable.diagnostics import exception_summary, redact_diagnostic
+from blc_portable.launcher import host_link
 from blc_portable.launcher.service_stop import ServiceStop, service_signals
 from blc_portable.payload.manifest import RELEASE_VERSION as RELEASE_VERSION
 from blc_portable.payload.manifest import SOURCE_COMMIT_SHORT
@@ -227,16 +228,33 @@ def _python_environment() -> dict[str, str]:
 def _inspect_python(command: Sequence[str]) -> tuple[Path, tuple[int, int]] | None:
     """Return the real interpreter path and version for one command."""
     probe = "import json,sys; print(json.dumps({'executable': sys.executable, 'version': list(sys.version_info[:2])}))"
+    label = " ".join(command)
+    started = time.monotonic()
     try:
         result = subprocess.run(
             [*command, "-c", probe],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=10,
             env=_python_environment(),
         )
-        if result.returncode != 0:
-            return None
+    except subprocess.TimeoutExpired:
+        host_link.emit({"type": "trace", "message": f"探测 Python `{label}`：{time.monotonic() - started:.1f} 秒内无响应"})
+        return None
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        host_link.emit({"type": "trace", "message": f"探测 Python `{label}`：失败（{exception_summary(exc)}）"})
+        return None
+    if result.returncode != 0:
+        host_link.emit(
+            {
+                "type": "trace",
+                "message": f"探测 Python `{label}`：退出码 {result.returncode}"
+                + (f"，{(result.stderr or result.stdout).strip().splitlines()[0][:120]}" if (result.stderr or result.stdout).strip() else ""),
+            }
+        )
+        return None
+    try:
         payload = json.loads(result.stdout.strip())
         executable = Path(str(payload["executable"]))
         version_raw = payload["version"]
@@ -248,7 +266,7 @@ def _inspect_python(command: Sequence[str]) -> tuple[Path, tuple[int, int]] | No
         ):
             return None
         return executable.resolve(), (version_raw[0], version_raw[1])
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
         return None
 
 
@@ -265,6 +283,14 @@ def _find_system_python() -> Path | None:
         candidates = [("py", "-3.12"), ("py", "-3.11"), ("python",), ("python3",)]
     else:
         candidates = [("python3",), ("python",)]
+    host_link.emit(
+        {
+            "type": "trace",
+            "message": "解析环境：" + "；".join(
+                f"{name} → {shutil.which(name) or '未找到'}" for name in ("py", "python", "python3")
+            ),
+        }
+    )
     for command in candidates:
         try:
             inspected = _inspect_python(command)
@@ -327,6 +353,8 @@ def _managed_venv_metadata_valid(
 
 
 _SETUP_PROGRESS_SECONDS = 10.0
+# 宿主托管模式下按更短间隔轮询停止请求；进度行的打印节奏仍由 _SETUP_PROGRESS_SECONDS 决定。
+_HOST_POLL_SECONDS = 0.5
 
 
 def _run_setup(
@@ -335,14 +363,17 @@ def _run_setup(
     """在受管进程树中执行环境安装，保留超时与安装错误。"""
     from app.core.process_spawn import spawn_owned
 
-    child, tree = spawn_owned(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    child, tree = spawn_owned(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+    )
     with child:
         try:
             started = time.monotonic()
             remaining = timeout
+            next_progress = started + _SETUP_PROGRESS_SECONDS
             while True:
                 try:
-                    interval = min(remaining, _SETUP_PROGRESS_SECONDS) if stage else remaining
+                    interval = remaining if not stage else min(remaining, _SETUP_PROGRESS_SECONDS, _HOST_POLL_SECONDS)
                     stdout, stderr = child.communicate(timeout=interval)
                     break
                 except subprocess.TimeoutExpired as exc:
@@ -351,8 +382,14 @@ def _run_setup(
                     if remaining <= 0 or not stage:
                         exc.timeout = timeout
                         raise
+                    # 宿主的停止请求与 Ctrl+C 走同一条回收路径，子进程树在 finally 中终止。
+                    if host_link.external_stop_requested():
+                        raise KeyboardInterrupt from None
+                    if time.monotonic() < next_progress:
+                        continue
                     # 不转发 pip 输出，避免暴露索引凭据或将耗时误报为完成比例。
                     print(f"  {stage}，已用 {elapsed:.0f} 秒，超时上限 {timeout:g} 秒", flush=True)
+                    next_progress = time.monotonic() + _SETUP_PROGRESS_SECONDS
         finally:
             tree.terminate()
             child.wait(timeout=5)
@@ -515,6 +552,7 @@ def _find_lock_file(venv_python: Path) -> Path:
     """
     r = subprocess.run(
         [str(venv_python), "-c", "import sys; v=sys.version_info[:2]; print(f'py{v[0]}{v[1]}')"],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=10,
@@ -582,7 +620,7 @@ def _run_dependency_preflight(venv_python: Path) -> None:
     )
     command = [str(venv_python), "-c", script]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=60, env=_python_environment())
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, env=_python_environment())
     except (OSError, subprocess.SubprocessError) as exc:
         raise RuntimeError(
             _format_process_failure(
@@ -644,6 +682,7 @@ def _run_import_smoke(venv_python: Path, module: str, source_dir: Path | None = 
         result = subprocess.run(
             [str(venv_python), "-c", script],
             check=True,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=30,
@@ -860,6 +899,12 @@ def prepare_models(
     :param repair: Verify all installed model hashes and replace damaged engines.
     :returns: Structured provisioning result.
     """
+    if host_link.external_stop_requested():
+        raise KeyboardInterrupt
+    # 宿主的停止请求需要打断长时间下载；钩子只在冻结端生效，模型准备子进程不会导入它。
+    from blc_portable.launcher import progress
+
+    progress.STOP_CALLBACK = host_link.external_stop_requested
     pack_info = get_engine_pack_info()
     if pack_info is None:
         from blc_portable.engine_pack.manifest import ARCHIVE_FILENAME, ENGINE_PACK_VERSION
@@ -1145,6 +1190,7 @@ def _run_doctor(app_root: Path) -> int:
                     "'torch_cuda_build':torch.version.cuda,'torch_cuda_available':torch.cuda.is_available(),"
                     "'torchaudio':str(torchaudio.__version__)}))",
                 ],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -1330,7 +1376,7 @@ def _relay_console(output: BinaryIO, stop: ServiceStop) -> None:
 def _run_service(command: list[str], *, env: dict[str, str], cwd: str) -> int:
     from config.service_restart import STARTUP_PROGRESS_ENV, startup_marker
 
-    with service_signals() as stop, startup_marker() as progress:
+    with service_signals() as stop, startup_marker() as progress, host_link.active_service(stop):
         return _supervise_service(command, env={**env, STARTUP_PROGRESS_ENV: str(progress)}, cwd=cwd, stop=stop)
 
 
@@ -1352,15 +1398,18 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
         ServiceReadiness,
     )
 
+    host_mode = host_link.host_mode_enabled()
     options: dict[str, int] = {}
     if os.name == "nt":
         # 新进程组仍会收到共享控制台的关闭事件，需隔离子服务的控制台。
         options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        if sys.stdout.isatty() or sys.stderr.isatty():
+        if sys.stdout.isatty() or sys.stderr.isatty() or host_mode:
             options.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             env = {**env, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
     budget = RestartBudget()
     web_port = validate_web_port(env[WEB_PORT_ENV]) if WEB_PORT_ENV in env else None
+    console_url = f"http://127.0.0.1:{web_port}" if web_port is not None else ""
+    host_link.emit({"type": "url", "url": console_url, "port": web_port})
     while True:
         if stop.requested:
             return 130
@@ -1377,6 +1426,7 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
         health_failed = False
         health_deadline: float | None = None
         health_members: list[psutil.Process] = []
+        announced = False
         relay = None
         try:
             if process.stdout is not None:
@@ -1391,6 +1441,10 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
                         ready = _service_http_ready(web_port)
                         observed_at = time.monotonic()
                         budget.observe(ready=ready, now=observed_at)
+                        if ready and not announced:
+                            # 每一代服务首次通过就绪探测时通知宿主，重启后再次通知。
+                            announced = True
+                            host_link.emit({"type": "ready", "url": console_url})
                         if failure := readiness.observe(ready=ready, now=observed_at):
                             health_failed = True
                             health_deadline = observed_at + UNRESPONSIVE_SHUTDOWN_LIMIT_S
@@ -1458,6 +1512,7 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
             print("[ERROR] 服务连续异常退出，自动恢复预算已耗尽，请检查日志后重新启动。")
             return code if code is not None and code > 0 else 1
         print(f"[WARNING] 服务异常退出，{delay:g} 秒后恢复，第 {budget.failures} 次。")
+        host_link.emit({"type": "service", "state": "restarting", "delay": delay, "attempt": budget.failures})
         try:
             while delay > 0 and not stop.requested:
                 interval = min(delay, 1.0)
@@ -1467,16 +1522,38 @@ def _supervise_service(command: list[str], *, env: dict[str, str], cwd: str, sto
             return 130
 
 
+_HOST_STEPS = ("释放程序文件", "生成配置文件", "准备 Python 环境", "安装运行依赖", "准备语音模型", "启动 Web 服务")
+
+
+@contextmanager
+def _host_step(index: int) -> Iterator[None]:
+    """宿主托管模式下在阶段边界输出事件；控制台模式下没有任何副作用。"""
+    total = len(_HOST_STEPS)
+    host_link.emit_step(index, total, "start", _HOST_STEPS[index - 1])
+    try:
+        yield
+    except KeyboardInterrupt:
+        host_link.emit_step(index, total, "cancelled", _HOST_STEPS[index - 1])
+        raise
+    except Exception:
+        host_link.emit_step(index, total, "failed", _HOST_STEPS[index - 1])
+        raise
+    host_link.emit_step(index, total, "done", _HOST_STEPS[index - 1])
+
+
 def run_launcher(args: argparse.Namespace) -> int:
     """普通启动独占应用目录，诊断和校验模式继续保持只读入口。"""
     if args.doctor or args.verify_runtime or args.verify_models:
         return _run_launcher(args)
     try:
         with FileLock(get_app_root().resolve() / ".launcher.lock").acquire(timeout=0):
-            return _run_launcher(args)
+            code = _run_launcher(args)
     except TimeoutError as exc:
         print(f"[ERROR] 当前目录已有 Launcher 正在运行：{exception_summary(exc)}")
+        host_link.emit({"type": "error", "message": "当前目录已有 Launcher 正在运行，请先停止它。", "log": ""})
         return 1
+    host_link.emit({"type": "exited", "code": code})
+    return code
 
 
 def _run_launcher(args: argparse.Namespace) -> int:
@@ -1494,6 +1571,9 @@ def _run_launcher(args: argparse.Namespace) -> int:
     app_root = get_app_root()
     os.chdir(str(app_root))
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+    if host_link.host_mode_enabled():
+        host_link.reset()
+        host_link.start_stop_watcher()
 
     print("=" * 60)
     print(f"  {APP_NAME} {VERSION} — Portable Launcher")
@@ -1555,89 +1635,96 @@ def _run_launcher(args: argparse.Namespace) -> int:
         ensure_data_dirs(app_root)
 
         # 2. check/install Runtime
-        source_dir = _repair_runtime(app_root) if args.repair else get_current_release_dir()
-        if source_dir is None:
-            print("[1/6] Installing source from built-in Payload...")
-            source_dir = install_source_from_payload(app_root)
-            print()
-        else:
-            print(f"[1/6] Runtime ready: {source_dir}")
-            print()
+        with _host_step(1):
+            source_dir = _repair_runtime(app_root) if args.repair else get_current_release_dir()
+            if source_dir is None:
+                print("[1/6] Installing source from built-in Payload...")
+                source_dir = install_source_from_payload(app_root)
+                print()
+            else:
+                print(f"[1/6] Runtime ready: {source_dir}")
+                print()
 
         # 3. 确保 .env
-        print("[2/6] Config file...")
-        ensure_env(app_root, source_dir)
-        print()
+        with _host_step(2):
+            print("[2/6] Config file...")
+            ensure_env(app_root, source_dir)
+            print()
 
         # 4. Prepare virtual environment
-        print("[3/6] Python environment...")
-        venv_python = prepare_venv(app_root)
-        print()
+        with _host_step(3):
+            print("[3/6] Python environment...")
+            venv_python = prepare_venv(app_root)
+            print()
 
         # 5. Dependency install (from ABI-specific lock file)
-        print("[4/6] Dependency install...")
-        requested_torch = getattr(args, "torch_runtime", None)
-        if requested_torch is not None:
-            install_dependencies(venv_python, app_root, source_dir=source_dir, torch_runtime=requested_torch)
-            print("Torch 运行时已安装并保存；请在设置中心选择 ASR 设备，再启动服务。")
-            return 0
-        install_dependencies(venv_python, app_root, source_dir=source_dir)
-        print()
+        with _host_step(4):
+            print("[4/6] Dependency install...")
+            requested_torch = getattr(args, "torch_runtime", None)
+            if requested_torch is not None:
+                install_dependencies(venv_python, app_root, source_dir=source_dir, torch_runtime=requested_torch)
+                print("Torch 运行时已安装并保存；请在设置中心选择 ASR 设备，再启动服务。")
+                return 0
+            install_dependencies(venv_python, app_root, source_dir=source_dir)
+            print()
 
         # 6. 模型准备
-        print("[5/6] Model preparation...")
-        model_result = prepare_models(
-            venv_python,
-            app_root,
-            str(ep_path) if ep_path is not None else None,
-            offline=args.offline,
-            fallback_online=args.fallback_online,
-            repair=args.repair,
-            optional_models=tuple(args.with_model),
-        )
-        model_source = model_result.get("source", "unknown")
-        network_reqs = model_result.get("network_requests", 0)
-        print(f"  Model source: {model_source} (network requests: {network_reqs})")
-        print()
+        with _host_step(5):
+            print("[5/6] Model preparation...")
+            model_result = prepare_models(
+                venv_python,
+                app_root,
+                str(ep_path) if ep_path is not None else None,
+                offline=args.offline,
+                fallback_online=args.fallback_online,
+                repair=args.repair,
+                optional_models=tuple(args.with_model),
+            )
+            model_source = model_result.get("source", "unknown")
+            network_reqs = model_result.get("network_requests", 0)
+            print(f"  Model source: {model_source} (network requests: {network_reqs})")
+            print()
 
         # 7. 启动 Web
-        print("[6/6] Starting Web console...")
-        _ensure_web_port_available(web_port)
-        print()
-        print("=" * 60)
-        print(f"  Browser will open: http://127.0.0.1:{web_port}")
-        print("  Press Ctrl+C to stop")
-        print("=" * 60)
-        print()
+        with _host_step(6):
+            print("[6/6] Starting Web console...")
+            _ensure_web_port_available(web_port)
+            print()
+            print("=" * 60)
+            print(f"  Browser will open: http://127.0.0.1:{web_port}")
+            print("  Press Ctrl+C to stop")
+            print("=" * 60)
+            print()
 
-        env = _python_environment()
-        for key, program in _media_tools(app_root, env).items():
-            if program is None:
-                print(f"[WARN] 未找到媒体工具，请检查 {key}、bin 目录和 PATH。")
-            else:
-                env[key] = str(program)
+            env = _python_environment()
+            for key, program in _media_tools(app_root, env).items():
+                if program is None:
+                    print(f"[WARN] 未找到媒体工具，请检查 {key}、bin 目录和 PATH。")
+                else:
+                    env[key] = str(program)
 
-        env["BLC_PORTABLE"] = "1"
-        env[APP_ROOT_ENV] = str(app_root)
-        env[WEB_PORT_ENV] = str(web_port)
-        env["BLC_SOURCE_DIR"] = str(source_dir)
-        env["PYTHONPATH"] = str(source_dir)
+            env["BLC_PORTABLE"] = "1"
+            env[APP_ROOT_ENV] = str(app_root)
+            env[WEB_PORT_ENV] = str(web_port)
+            env["BLC_SOURCE_DIR"] = str(source_dir)
+            env["PYTHONPATH"] = str(source_dir)
 
-        # 保留外部模型、平台和下载使用的代理；API 启动时合并本地 NO_PROXY。
+            # 保留外部模型、平台和下载使用的代理；API 启动时合并本地 NO_PROXY。
 
-        models_dir = app_root / "models"
-        if models_dir.exists():
-            env["BLC_MODELS_DIR"] = str(models_dir)
+            models_dir = app_root / "models"
+            if models_dir.exists():
+                env["BLC_MODELS_DIR"] = str(models_dir)
 
-        # 安装锁交给 API；Launcher 自身的锁继续覆盖整个服务运行期。
-        installation.close()
-        returncode = _run_service(_build_service_command(venv_python, web_port), env=env, cwd=str(app_root))
-        if returncode != 0:
-            print(f"[ERROR] Web 服务在 127.0.0.1:{web_port} 启动或运行失败（exit={returncode}）。")
-        return returncode
+            # 安装锁交给 API；Launcher 自身的锁继续覆盖整个服务运行期。
+            installation.close()
+            returncode = _run_service(_build_service_command(venv_python, web_port), env=env, cwd=str(app_root))
+            if returncode != 0:
+                print(f"[ERROR] Web 服务在 127.0.0.1:{web_port} 启动或运行失败（exit={returncode}）。")
+            return returncode
 
     except KeyboardInterrupt:
         print("\nService stopped")
+        host_link.emit({"type": "stopped"})
         return 0
     except Exception as exc:
         print("\nService exited with error:")
@@ -1646,14 +1733,17 @@ def _run_launcher(args: argparse.Namespace) -> int:
             details += f"\n  {frame.filename}:{frame.lineno} in {frame.name}"
         details = redact_diagnostic(details)
         print(details)
+        log_saved = ""
         try:
             log_dir = app_root / "logs"
             log_dir.mkdir(parents=True, exist_ok=True)
             log_path = log_dir / "launcher-error.log"
             log_path.write_text(details + "\n", encoding="utf-8")
+            log_saved = str(log_path)
             print(f"诊断已保存: {log_path}")
         except OSError as log_error:
             print(f"无法保存启动诊断: {exception_summary(log_error)}")
+        host_link.emit({"type": "error", "message": redact_diagnostic(exception_summary(exc)), "log": log_saved})
         print()
         _pause_before_exit()
         return 1

@@ -13,12 +13,15 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any, BinaryIO, TextIO
 
 from blc_portable.diagnostics import redact_diagnostic
 
 PREFIX = "BLC_MODEL_PROGRESS="
+
+# 宿主托管模式下由 Launcher 注入的停止检查；返回 True 时按 Ctrl+C 同样的路径回收子进程树。
+STOP_CALLBACK: Callable[[], bool] | None = None
 # tqdm 回收可能在同线程任意分配点重新发送事件，输出锁必须允许重入。
 _PRINT_LOCK = threading.RLock()
 
@@ -214,7 +217,10 @@ def run_provisioner(command: list[str], *, cwd: str, env: dict[str, str]) -> sub
 
     from app.core.process_spawn import spawn_owned
 
-    child, tree = spawn_owned(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env)
+    # 子进程不继承启动器的 stdin：宿主模式下有线程阻塞读取该管道，继承会让子进程在启动时挂起。
+    child, tree = spawn_owned(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env
+    )
     with child:
         threads = [
             threading.Thread(target=reader, args=(channel, pipe), name=f"model-progress-{channel}", daemon=True)
@@ -230,6 +236,9 @@ def run_provisioner(command: list[str], *, cwd: str, env: dict[str, str]) -> sub
                 try:
                     channel, line = events.get(timeout=1)
                 except queue.Empty:
+                    # 宿主托管模式下由 Launcher 注入停止检查；模型准备子进程从不设置它。
+                    if STOP_CALLBACK is not None and STOP_CALLBACK():
+                        raise KeyboardInterrupt
                     # 下载器退出后仍有后代持有管道时，先回收进程树才能收到 EOF。
                     if child.poll() is not None:
                         tree.terminate()
