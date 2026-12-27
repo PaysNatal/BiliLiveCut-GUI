@@ -6,7 +6,7 @@
   两条构建链路都被封装在这里，并把国内网络需要的配置固定下来：
   - uv / pip 走阿里云 PyPI 镜像，并绕过系统里残留的 WinINet 代理设置；
   - npm 走 npmmirror；
-  - crates.io 直连（通常可用）。
+  - crates.io 走 rsproxy 镜像（desktop\src-tauri\.cargo\config.toml）。
 
   产物：desktop\release\BiliLiveCut-GUI\
       BiliLiveCut-GUI.exe          Tauri 外壳

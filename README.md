@@ -1,3 +1,87 @@
+# BiliLiveCut-GUI — BiliLiveCut 桌面版
+
+[![License](https://img.shields.io/github/license/PaysNatal/BiliLiveCut-GUI)](LICENSE)
+[![Upstream](https://img.shields.io/badge/upstream-StarGazerQQD%2FBiliLiveCut-00AEEC?logo=github)](https://github.com/StarGazerQQD/BiliLiveCut)
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
+[![Docs](https://img.shields.io/badge/docs-online-00AEEC?logo=readthedocs&logoColor=white)](https://stargazerqqd.github.io/BiliLiveCut/)
+
+本仓库是 [StarGazerQQD/BiliLiveCut](https://github.com/StarGazerQQD/BiliLiveCut) 的 fork。BiliLiveCut 是面向 Bilibili 直播的自动切片工具，通过 Web 控制台管理直播间、录制、转写、候选审核和成品。本仓库只做一件事：**把它的 Windows 便携版做成新手也能直接上手的桌面程序**。业务代码没有改动，录制、转写、剪辑和上传的能力与上游一致。
+
+**当前进度**：桌面外壳已经完成，并通过了端到端验证。安装包还没有发布，目前需要自行构建；剪映式的剪辑工作台还在计划中，见[计划](#计划)。
+
+## 桌面版改了什么
+
+上游的便携版是一个控制台启动器：黑窗口必须一直开着，使用前要自己配好 Python 和 FFmpeg，进度只有滚动的文字，服务起来后还要自己打开浏览器输入地址，停止只能按 Ctrl+C。桌面版把这些换成了一个普通 Windows 程序该有的样子：
+
+| 上游便携版 | 桌面版 |
+| --- | --- |
+| 黑窗口，关掉就停 | 原生窗口。关闭时先等录制收尾再停止服务；也可以改成最小化到托盘，关掉窗口后继续录制 |
+| 缺 Python 或 FFmpeg 时直接报错退出 | 启动前先检查环境，缺什么就写清楚怎么补 |
+| 文字进度 | 六步时间线显示当前在哪一步，耗时和日志都能看到 |
+| 自己打开 `http://127.0.0.1:8000` | 控制台直接嵌在同一个窗口里，就绪后自动出现 |
+| 命令行参数 `--with-model`、`--offline`、`--engine-pack` 等 | 设置面板里的开关和选项 |
+| `--doctor`、`--verify-models`、`--repair` 等命令 | 工具箱里的按钮，输出原地显示 |
+
+## 和上游的关系
+
+```
+BiliLiveCut-GUI.exe                 桌面外壳，本仓库新增（desktop/）
+├─ 外壳界面：标题栏 · 六步时间线 · 设置 · 工具箱
+├─ 内嵌的上游 Web 控制台
+└─ 以子进程方式托管下面的启动器：读取它的进度事件，向它发送停止指令
+   │
+   BiliLiveCut-Portable-Lite-*.exe  上游启动器，只增加了“宿主协议”
+   └─ 释放程序文件 → 生成配置文件 → 准备 Python 环境 → 安装运行依赖 → 准备语音模型 → 启动 Web 服务
+      └─ app/ · frontend/ · config/ …   上游业务代码，原样运行
+```
+
+- 对上游代码的改动只有一处：启动器在设置了环境变量 `BLC_PROGRESS=1` 时，会在标准输出里逐步报告进度事件，并接受一条 `stop` 指令来优雅停止。不设置这个变量时，启动器的行为与上游完全一致，所以这部分可以单独拆出来给上游提 PR。
+- 桌面外壳的全部代码都在 `desktop/`，不在上游便携版的 Payload 范围内。同步上游之后重新构建一次启动器，就能用上新的业务版本。
+- `gui` 是本仓库的默认分支，桌面版的开发都在这里；`main` 保持与上游一致，不做改动。
+- 许可证沿用上游的 MIT，`LICENSE` 原样保留。
+
+同步上游时，在 `gui` 分支上 `git fetch upstream`，再合并 `upstream/main`。`desktop/` 与上游代码没有重叠；启动器的改动集中在一个新模块和几处很小的接入点，合并后运行 `packaging/portable/tests` 确认没有冲突。面向开发者的细节（架构、宿主协议、目录说明）见 [desktop/README.md](desktop/README.md)。
+
+## 使用
+
+[Releases](https://github.com/PaysNatal/BiliLiveCut-GUI/releases) 页面目前还没有安装包，可以先按[构建](#构建)自己打一个。
+
+1. 把 `BiliLiveCut-GUI` 文件夹放在可写的目录（不要放进 `C:\Program Files` 或 OneDrive），双击 `BiliLiveCut-GUI.exe`。
+2. 外壳会先检查这台电脑有没有 Python 3.11/3.12 和 FFmpeg，缺什么会直接写出补齐的步骤。
+3. 点“启动”。第一次会联网下载约 500 MB 的依赖和语音模型，通常 10–30 分钟，放着不管就好；之后不用再下载。
+4. 部署完成后，Web 控制台直接出现在同一个窗口里。接下来和上游一样：添加已获授权的直播间，开始录制。
+
+关闭窗口等于停止服务（会先等录制收尾）。想关掉窗口继续录制，在“设置 → 窗口”里改成“最小化到托盘”。更多说明见 [使用说明](desktop/scripts/使用说明.txt)。
+
+## 构建
+
+需要 Windows x64、[uv](https://docs.astral.sh/uv/getting-started/installation/)、Node.js 24 和 Rust（MSVC 工具链）。在仓库根目录运行：
+
+```powershell
+pwsh desktop\scripts\build.ps1
+```
+
+脚本会构建带宿主协议补丁的 Lite 启动器和 Tauri 外壳，组装到 `desktop\release\BiliLiveCut-GUI\`，把这个目录打成压缩包即可分发。依赖默认从国内镜像下载（PyPI 阿里云、npm npmmirror、crates rsproxy）。
+
+## 已知边界
+
+- 只支持 Windows x64。
+- 产物是 Lite 形态：电脑上仍然需要 Python 3.11/3.12 和 FFmpeg，外壳只负责检查和引导，不会代为安装。
+- 可执行文件没有代码签名，也没有自动更新。
+- 完整的端到端验证目前只在一台 Windows 11 x64 机器上做过。
+- 审片和剪辑仍在控制台里完成，剪映式的时间线工作台还没有开工。
+
+## 计划
+
+- [x] **第一期 · 桌面外壳**：环境预检、六步时间线、一键停止、设置与工具箱、同窗口内嵌控制台、系统托盘。
+- [ ] **第二期 · 剪辑工作台**：把控制台里的“候选审核”做成剪映式的时间线工作台，让审片和调整剪辑边界像剪映一样直观。这一期要改上游的前端（`frontend/`），还没有开工，交互方案待定。
+
+---
+
+以上是桌面版 fork 的说明。下面是上游 README 的原文，未做改动，以便随上游同步。BiliLiveCut 本身的功能、源码运行、Docker 部署和许可证都以它为准；使用 Web 控制台时遇到问题，先看上游的[使用指南](https://stargazerqqd.github.io/BiliLiveCut/features/)。
+
+---
+
 # BiliLiveCut — AI 直播实时切片系统
 
 [![CI](https://github.com/StarGazerQQD/BiliLiveCut/actions/workflows/ci.yml/badge.svg)](https://github.com/StarGazerQQD/BiliLiveCut/actions/workflows/ci.yml)

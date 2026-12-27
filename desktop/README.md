@@ -41,9 +41,10 @@
 设置环境变量 `BLC_PROGRESS=1` 后，启动器额外做三件事；不设置时行为与原来完全一致。
 
 1. 每个阶段边界在 stdout 追加一行 `BLC_EVENT=<json>`：
-   `{"type":"step","index":3,"total":6,"state":"start|done|failed","label":"准备 Python 环境"}`、
-   `{"type":"url","url":...}`、`{"type":"ready","url":...}`、`{"type":"error","message":...,"log":...}`、
-   `{"type":"service","state":"restarting",...}`、`{"type":"exited","code":0}`。
+   `{"type":"step","index":3,"total":6,"state":"start|done|failed|cancelled","label":"准备 Python 环境"}`、
+   `{"type":"url","url":...,"port":...}`、`{"type":"ready","url":...}`、`{"type":"error","message":...,"log":...}`、
+   `{"type":"service","state":"restarting",...}`、`{"type":"trace","message":...}`、`{"type":"stopped"}`、
+   `{"type":"exited","code":0}`。
 2. stdin 读到一行 `stop` 或 EOF 时，等同于 Ctrl+C：运行中的服务走同一条有界收尾路径，部署中的子进程树被回收。
 3. 子服务日志转发到 stdout，外壳没有控制台也能显示。
 
@@ -97,7 +98,11 @@ pwsh desktop\scripts\build.ps1 -Debug       # 调试版外壳
 ```
 
 脚本已经固化了国内网络的配置：uv/pip 走阿里云镜像并设置 `NO_PROXY=*`
-（uv 会读取系统里残留的 WinINet 代理设置，哪怕它已停用），npm 走 npmmirror。
+（uv 会读取系统里残留的 WinINet 代理设置，哪怕它已停用），npm 走 npmmirror，
+crates.io 走 rsproxy（`src-tauri/.cargo/config.toml`）。
+
+Payload 构建会校验工作区的业务源码与 HEAD 一致，根目录 `README.md` 也在校验范围内；
+改了这些文件要先提交，再用 `-Fresh` 重新构建。
 
 开发时改前端：
 
@@ -112,7 +117,7 @@ npm run tauri:dev    # Vite 热更新；外壳默认从 GUI 同目录找启动�
 
 ```
 BiliLiveCut-GUI/
-├── BiliLiveCut-GUI.exe                      Tauri 外壳（~5 MB）
+├── BiliLiveCut-GUI.exe                      Tauri 外壳（约 7 MB）
 ├── BiliLiveCut-Portable-Lite-*.exe          上游启动器（带宿主协议补丁）
 ├── 使用说明.txt
 └── （首次启动后由启动器生成）runtime/ .venv/ models/ storage/ config/ logs/
